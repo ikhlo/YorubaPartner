@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connexion · Yorùbá Partner</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#faf6ea;color:#203f36;font-family:system-ui,sans-serif}
+header{max-width:960px;margin:auto;border-bottom:1px solid #ced4bf;padding:1rem 1.5rem;font:bold 24px Georgia,serif}
+main{margin:clamp(2rem,10vh,6rem) auto 2rem;max-width:30rem;padding:0 1.2rem}
+h1{font-family:Georgia,serif;font-size:clamp(2rem,8vw,3rem);margin:0}
+p{line-height:1.6}
+form{display:grid;gap:.6rem;margin-top:1.8rem}
+label{font-weight:650}
+input,button{font:inherit;border-radius:.55rem;min-height:2.8rem;padding:.6rem .8rem}
+input{border:1px solid #809384;background:#fffdf6;color:#203f36}
+button{border:0;background:#174c40;color:#fff9e8;font-weight:650;margin-top:.35rem;cursor:pointer}
+:focus-visible{outline:3px solid #db882d;outline-offset:3px}
+.error{color:#923218;font-weight:600}
+.error:empty{display:none}
+</style>
+</head>
+<body>
+<header>Yorùbá Partner</header>
+<main>
+<h1>Atelier de conversation</h1>
+<p>Entre le code d’invitation que tu as reçu pour accéder à ton espace de pratique.</p>
+<form method="post" action="/login">
+<label for="code">Code d’invitation</label>
+<input id="code" name="code" type="password" autocomplete="current-password" maxlength="64" required>
+<p class="error" role="alert"><!-- erreur --></p>
+<button type="submit">Se connecter</button>
+</form>
+</main>
+</body>
+</html>

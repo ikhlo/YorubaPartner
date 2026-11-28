@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {openPilot} from '../pilot.mjs';
+
+test('individual invitations persist, revoke sessions and cap shared provider usage', t => {
+ const dir=mkdtempSync(join(tmpdir(),'yoruba-pilot-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'pilot.sqlite');
+ const first=openPilot(path), second=openPilot(path);
+ t.after(()=>{ first.close(); second.close(); });
+ const {id,code}=first.createInvite('élève 1');
+ assert.equal(first.login('invalid'),null);
+ const token=first.login(code);
+ const otherToken=second.login(code);
+ assert.equal(second.account(token),id);
+ assert.equal(first.account(otherToken),id);
+ for(let i=0;i<20;i++) first.consume(token,{audioSeconds:59});
+ assert.throws(()=>second.consume(otherToken,{audioSeconds:21}),{status:429});
+ second.consume(otherToken,{audioSeconds:20});
+ assert.throws(()=>first.consume(token,{audioSeconds:1}),{status:429});
+ second.logout(otherToken);
+ assert.equal(first.account(otherToken),null);
+ assert.equal(second.account(token),id);
+ first.revoke(id);
+ assert.equal(second.account(token),null);
+ assert.equal(second.login(code),null);
+});

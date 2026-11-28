@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {request} from 'node:http';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import {openPilot} from '../pilot.mjs';
+
+const origin='https://pilot.example.test';
+const host=new URL(origin).host;
+
+function http(port,path,{method='GET',headers={},body}={}) {
+ return new Promise((resolve,reject)=>{
+  const req=request({host:'127.0.0.1',port,path,method,headers:{Host:host,...headers}},response=>{
+   const chunks=[];
+   response.on('data',chunk=>chunks.push(chunk));
+   response.on('end',()=>resolve({status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks).toString()}));
+  });
+  req.on('error',reject);
+  req.end(body);
+ });
+}
+
+test('pilot HTTP protects routes, enforces origin, and forwards only one of two final calls', {timeout:15000}, async t=>{
+ const listener=createServer().listen(0,'127.0.0.1');
+ await once(listener,'listening');
+ const {port}=listener.address();
+ await new Promise(resolve=>listener.close(resolve));
+
+ const dir=mkdtempSync(join(tmpdir(),'yoruba-pilot-http-'));
+ const path=join(dir,'pilot.sqlite');
+ const pilot=openPilot(path);
+ const {id,code}=pilot.createInvite('élève');
+ pilot.close();
+ const db=new DatabaseSync(path);
+ db.prepare('UPDATE invitations SET calls=499 WHERE id=?').run(id);
+ db.close();
+
+ const mock='data:text/javascript,'+encodeURIComponent(
+  "globalThis.fetch=async()=>new Response('mock audio');");
+ const child=spawn(process.execPath,['--import',mock,'server.mjs'],{
+  env:{...process.env,PORT:String(port),HOST:'127.0.0.1',PILOT_ORIGIN:origin,PILOT_DB:path,
+   PILOT_ELEVENLABS_CLI:'0',OPENAI_API_KEY:'mock',ELEVENLABS_API_KEY:'mock'},
+  stdio:['ignore','pipe','inherit']
+ });
+ const closed=once(child,'close');
+ t.after(async()=>{ child.kill(); await closed; rmSync(dir,{recursive:true,force:true}); });
+ await Promise.race([once(child.stdout,'data'),closed.then(()=>{throw new Error('Serveur fermé au démarrage');})]);
+
+ assert.equal((await http(port,'/healthz')).status,204);
+ const home=await http(port,'/');
+ assert.equal(home.status,303);
+ assert.equal(home.headers.location,'/login');
+ assert.equal((await http(port,'/app.js')).status,401);
+ assert.equal((await http(port,'/login')).status,200);
+ assert.equal((await http(port,'/login',{method:'POST'})).status,403);
+
+ const login=await http(port,'/login',{
+  method:'POST',headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'},body:'code='+code
+ });
+ assert.equal(login.status,303);
+ const [cookie]=login.headers['set-cookie'];
+ assert.match(cookie,/^__Host-yoruba=.{32}; Max-Age=604800; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+ const sessionHeaders={Cookie:cookie.split(';')[0]};
+ const session=await http(port,'/session',{headers:sessionHeaders});
+ assert.deepEqual(JSON.parse(session.body),{pilot:true,accountId:id});
+ assert.equal((await http(port,'/app.js',{headers:sessionHeaders})).status,200);
+
+ const say=()=>http(port,'/voice',{
+  method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},body:'{"text":"Báwo ni?"}'
+ });
+ assert.deepEqual((await Promise.all([say(),say()])).map(r=>r.status).sort(),[200,429]);
+ const logout=await http(port,'/logout',{method:'POST',headers:{...sessionHeaders,Origin:origin}});
+ assert.equal(logout.status,204);
+ assert.match(logout.headers['set-cookie'][0],/Max-Age=0/);
+ assert.equal((await http(port,'/session',{headers:sessionHeaders})).status,401);
+ assert.equal((await say()).status,401);
+});

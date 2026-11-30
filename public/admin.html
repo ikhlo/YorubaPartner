@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="fr">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="robots" content="noindex">
+ <title>Administration · Yorùbá Partner</title>
+ <link rel="stylesheet" href="/admin.css">
+ <script type="module" src="/admin.js"></script>
+</head>
+<body>
+ <header class="frame bar">
+  <a class="brand" href="/" aria-label="Yorùbá Partner, accueil"><img src="/mascot.png" width="42" height="42" alt=""> Yorùbá Partner</a>
+  <a class="control" href="/"><span aria-hidden="true">🏠</span> Accueil</a>
+ </header>
+ <main class="frame">
+  <section class="hero" aria-labelledby="admin-title">
+   <div>
+    <h1 id="admin-title">Administration</h1>
+    <p>Consommation du pilote et activité par invitation.</p>
+   </div>
+   <button id="refresh" class="control refresh" type="button">↻ Actualiser</button>
+  </section>
+  <p id="load-status" role="status">Chargement du tableau de bord…</p>
+  <div id="dashboard" hidden>
+   <section aria-labelledby="overview-title">
+    <h2 id="overview-title">Vue d’ensemble</h2>
+    <div class="summary">
+     <article class="summary-card practice">
+      <h3>Participation</h3>
+      <p class="metric" id="active-invites"></p>
+      <p id="activity-summary" class="subtext"></p>
+     </article>
+     <article class="summary-card eleven">
+      <h3>ElevenLabs</h3>
+      <p class="metric" id="audio-used"></p>
+      <meter id="audio-meter" min="0" aria-label="Part utilisée du budget ElevenLabs" hidden></meter>
+      <p id="audio-remaining" class="subtext"></p>
+     </article>
+     <article class="summary-card openai">
+      <h3>OpenAI</h3>
+      <p class="metric" id="llm-used"></p>
+      <meter id="llm-meter" min="0" aria-label="Part utilisée du budget OpenAI" hidden></meter>
+      <p id="llm-remaining" class="subtext"></p>
+     </article>
+    </div>
+   </section>
+   <section class="invitations" aria-labelledby="invite-title">
+    <div class="list-head">
+     <div>
+      <h2 id="invite-title">Invitations</h2>
+      <p id="result-count" class="subtext" role="status"></p>
+     </div>
+     <div class="filters">
+      <label>Rechercher<input id="search" type="search" placeholder="Nom de l’invitation" autocomplete="off"></label>
+      <label>Statut<select id="status-filter">
+       <option value="active">En cours</option>
+       <option value="">Tous les statuts</option>
+       <option value="expired">Expirées</option>
+       <option value="revoked">Révoquées</option>
+      </select></label>
+     </div>
+    </div>
+    <table id="invites" role="table" aria-labelledby="invite-title">
+     <thead role="rowgroup">
+      <tr role="row"><th scope="col" role="columnheader">Invitation</th><th scope="col" role="columnheader">Dernière activité</th><th scope="col" role="columnheader">Pratique</th><th scope="col" role="columnheader">ElevenLabs</th><th scope="col" role="columnheader">OpenAI</th></tr>
+     </thead>
+     <tbody id="invite-rows" role="rowgroup"></tbody>
+    </table>
+    <p id="empty" hidden>Aucune invitation ne correspond à ces filtres.</p>
+    <details class="definitions">
+     <summary>Comment lire les chiffres ?</summary>
+     <p id="tracking-note"></p>
+     <p>Un message correspond à une transcription non vide. L’activité indique le dernier appel réservé auprès d’un fournisseur. La connexion correspond à la dernière saisie réussie du code.</p>
+     <p>Les budgets partagés incluent les réservations antérieures au suivi par invitation. ElevenLabs est exprimé en crédits estimés et OpenAI en appels, pour le dialogue et les bilans. Un appel peut être réservé même si le fournisseur renvoie une erreur.</p>
+    </details>
+   </section>
+  </div>
+ </main>
+</body>
+</html>

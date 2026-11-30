@@ -10,14 +10,17 @@ export async function migratePilot(path,url) {
  let invitations,sessions,usage;
  try {
   source.exec('BEGIN');
-  const legacy=source.prepare('PRAGMA user_version').get().user_version===0;
+  const {user_version:version}=source.prepare('PRAGMA user_version').get();
+  const hasActivity=version>=2;
   invitations=source.prepare(`
    SELECT id,label,code_hash,expires-? AS expires,revoked,calls,audio_seconds,voice_characters
+    ${hasActivity?',last_login,last_usage,messages,reports,llm_calls,elevenlabs_credits':''}
     FROM invitations
-  `).all(legacy?LEGACY_EXPIRY_DELTA:0);
+  `).all(version===0?LEGACY_EXPIRY_DELTA:0);
   sessions=source.prepare('SELECT token_hash,account,expires FROM sessions').all();
   const hasUsage=source.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='provider_usage'").get();
-  usage=hasUsage&&source.prepare('SELECT llm_calls,elevenlabs_credits FROM provider_usage WHERE id=1').get();
+  usage=hasUsage&&source.prepare('SELECT llm_calls,elevenlabs_credits'+
+                                (hasActivity?',tracking_since':'')+' FROM provider_usage WHERE id=1').get();
  } finally {
   source.close();
  }
@@ -28,9 +31,11 @@ export async function migratePilot(path,url) {
    if(!migration.rowCount)return 0;
    for(const row of invitations) {
     await client.query(`
-     INSERT INTO pilot_invitations (id,label,code_hash,expires,revoked,calls,audio_seconds,voice_characters)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-    `,[row.id,row.label,row.code_hash,row.expires,row.revoked,row.calls,row.audio_seconds,row.voice_characters]);
+     INSERT INTO pilot_invitations (id,label,code_hash,expires,revoked,calls,audio_seconds,voice_characters,
+                                    last_login,last_usage,messages,reports,llm_calls,elevenlabs_credits)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+    `,[row.id,row.label,row.code_hash,row.expires,row.revoked,row.calls,row.audio_seconds,row.voice_characters,
+        row.last_login??null,row.last_usage??null,row.messages??0,row.reports??0,row.llm_calls??0,row.elevenlabs_credits??0]);
    }
    for(const row of sessions) {
     await client.query('INSERT INTO pilot_sessions (token_hash,account,expires) VALUES ($1,$2,$3)',
@@ -39,9 +44,9 @@ export async function migratePilot(path,url) {
    if(usage) {
     await client.query(`
      UPDATE pilot_provider_usage
-      SET llm_calls=llm_calls+$1,elevenlabs_credits=elevenlabs_credits+$2
+      SET llm_calls=llm_calls+$1,elevenlabs_credits=elevenlabs_credits+$2,tracking_since=least(tracking_since,$3)
       WHERE id=1
-    `,[usage.llm_calls,usage.elevenlabs_credits]);
+    `,[usage.llm_calls,usage.elevenlabs_credits,usage.tracking_since??null]);
    }
    return invitations.length;
   });

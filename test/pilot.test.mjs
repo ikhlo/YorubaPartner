@@ -118,6 +118,7 @@ test("PostgreSQL preserves invitations and limits concurrent provider reservatio
  sqlite.revoke(revoked.id);
  const existingToken=sqlite.login(recent.code);
  sqlite.consume(existingToken,{llmCalls:1,elevenLabsCredits:3});
+ sqlite.recordCompleted(recent.id,{message:1});
  const before=new Map(sqlite.list().map(row=>[row.id,row]));
  sqlite.close();
 
@@ -125,6 +126,9 @@ test("PostgreSQL preserves invitations and limits concurrent provider reservatio
  assert.equal(await migratePilot(path,url),0);
  assert.equal((await first.list()).find(row=>row.id===recent.id).expires,before.get(recent.id).expires);
  assert.equal(await first.account(existingToken),recent.id);
+ const migrated=(await first.overview(recent.id)).invitations.find(invite=>invite.owner);
+ assert.ok(migrated.lastLogin&&migrated.lastUsage);
+ assert.deepEqual([migrated.messages,migrated.llmCalls,migrated.audioCredits],[1,1,3]);
  assert.equal(await first.login(revoked.code),null);
  const one=await first.login(recent.code), two=await second.login(other.code);
  assert.equal(await second.account(one),recent.id);
@@ -136,6 +140,9 @@ test("PostgreSQL preserves invitations and limits concurrent provider reservatio
  assert.deepEqual(results.map(result=>result.status).sort(),['fulfilled','rejected']);
  assert.equal(results.find(result=>result.status==='rejected').reason.status,429);
  assert.equal((await first.list()).reduce((total,row)=>total+row.calls,0),2);
+ const overview=await first.overview(recent.id);
+ assert.deepEqual(overview.budget,{llm:{used:2,limit:2},audio:{used:7,limit:7}});
+ assert.equal(overview.invitations.reduce((total,row)=>total+row.audioCredits,0),7);
 });
 
 test("migration from an unmodified SQLite database keeps legacy codes and uses the original creation date",{

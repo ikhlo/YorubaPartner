@@ -1,5 +1,5 @@
 import pg from 'pg';
-import {digest,error,LIMITS,newInvite,now,pilotUsage,secret,SESSION_SECONDS,validSecret} from './pilot.mjs';
+import {activityColumns,digest,error,LIMITS,newInvite,now,pilotOverview,pilotUsage,secret,SESSION_SECONDS,validSecret} from './pilot.mjs';
 
 export async function pilotTransaction(pool,work) {
  const client=await pool.connect();
@@ -40,9 +40,16 @@ export async function pilotPool(connectionString) {
     CREATE TABLE IF NOT EXISTS pilot_provider_usage (
      id INTEGER PRIMARY KEY CHECK(id=1), llm_calls BIGINT NOT NULL, elevenlabs_credits BIGINT NOT NULL
     );
-    INSERT INTO pilot_provider_usage VALUES (1,0,0) ON CONFLICT DO NOTHING;
+    INSERT INTO pilot_provider_usage (id,llm_calls,elevenlabs_credits) VALUES (1,0,0) ON CONFLICT DO NOTHING;
     CREATE TABLE IF NOT EXISTS pilot_migrations (name TEXT PRIMARY KEY);
    `);
+   const migration=await client.query("INSERT INTO pilot_migrations VALUES ('admin-activity-v1') ON CONFLICT DO NOTHING");
+   if(migration.rowCount) {
+    const columns=Object.entries(activityColumns).map(([name,type])=>'ADD COLUMN '+name+' '+type);
+    await client.query('ALTER TABLE pilot_invitations '+columns.join(', '));
+    await client.query('ALTER TABLE pilot_provider_usage ADD COLUMN tracking_since BIGINT');
+    await client.query('UPDATE pilot_provider_usage SET tracking_since=$1 WHERE id=1',[now()]);
+   }
   });
   return pool;
  } catch (cause) {
@@ -77,6 +84,15 @@ export async function openPilotPostgres(url,{llmCalls=0,elevenLabsCredits=0}={})
    `);
    return rows.map(row=>({...row,expires:Number(row.expires)}));
   },
+  async overview(adminId) {
+   const {rows}=await pool.query(`
+    SELECT i.id,i.label,i.expires,i.revoked,i.audio_seconds,
+     i.last_login,i.last_usage,i.messages,i.reports,i.llm_calls,i.elevenlabs_credits,
+     u.tracking_since,u.llm_calls AS total_llm,u.elevenlabs_credits AS total_audio
+    FROM pilot_provider_usage u LEFT JOIN pilot_invitations i ON TRUE WHERE u.id=1 ORDER BY i.label
+   `);
+   return pilotOverview(rows,adminId,llmCalls,elevenLabsCredits);
+  },
   async revoke(id) {
    return (await pool.query('UPDATE pilot_invitations SET revoked=1 WHERE id=$1 AND revoked=0',[id])).rowCount===1;
   },
@@ -93,14 +109,21 @@ export async function openPilotPostgres(url,{llmCalls=0,elevenLabsCredits=0}={})
    await pool.query('DELETE FROM pilot_sessions WHERE expires<=$1',[time]);
    const token=secret();
    const session=await pool.query(`
+    WITH invitation AS (
+     UPDATE pilot_invitations SET last_login=greatest(last_login,$4)
+      WHERE code_hash=$3 AND revoked=0 AND expires>$4 RETURNING id,expires
+    )
     INSERT INTO pilot_sessions (token_hash,account,expires)
-    SELECT $1,id,least(expires,$2) FROM pilot_invitations
-     WHERE code_hash=$3 AND revoked=0 AND expires>$4
+    SELECT $1,id,least(expires,$2) FROM invitation
    `,[digest(token),time+SESSION_SECONDS,digest(code),time]);
    return session.rowCount?token:null;
   },
   async logout(token) {
    if(validSecret(token))await pool.query('DELETE FROM pilot_sessions WHERE token_hash=$1',[digest(token)]);
+  },
+  async recordCompleted(id,{message=0,report=0}) {
+   await pool.query('UPDATE pilot_invitations SET messages=messages+$1,reports=reports+$2 WHERE id=$3',
+                    [message,report,id]);
   },
   async consume(token,usage) {
    if(!validSecret(token))throw error('Connecte-toi pour continuer.',401);
@@ -108,11 +131,12 @@ export async function openPilotPostgres(url,{llmCalls=0,elevenLabsCredits=0}={})
    await pilotTransaction(pool,async client=>{
     const charge=await client.query(`
      UPDATE pilot_invitations
-      SET calls=calls+1,audio_seconds=audio_seconds+$1::bigint,voice_characters=voice_characters+$2::bigint
+      SET calls=calls+1,audio_seconds=audio_seconds+$1::bigint,voice_characters=voice_characters+$2::bigint,
+       last_usage=greatest(last_usage,$4),llm_calls=llm_calls+$8,elevenlabs_credits=elevenlabs_credits+$9
       WHERE id=(SELECT account FROM pilot_sessions WHERE token_hash=$3 AND expires>$4)
         AND revoked=0 AND expires>$4 AND calls<$5
         AND audio_seconds+$1::bigint<=$6 AND voice_characters+$2::bigint<=$7
-    `,[audioSeconds,voiceCharacters,digest(token),now(),LIMITS.calls,LIMITS.audioSeconds,LIMITS.voiceCharacters]);
+    `,[audioSeconds,voiceCharacters,digest(token),now(),LIMITS.calls,LIMITS.audioSeconds,LIMITS.voiceCharacters,callCount,creditCount]);
     if(!charge.rowCount) {
      if(!await account(token,client))throw error('Connecte-toi pour continuer.',401);
      throw error('Ton quota du pilote est atteint.',429);

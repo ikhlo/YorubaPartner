@@ -20,7 +20,7 @@ async function viaElevenCli(audio,raw,type,text){
   if(audio){
    await writeFile(file,raw);
    const {stdout}=await run(cli,['speech-to-text','convert','--file',file,'--model-id','scribe_v2','--language-code','yor','--format','json'],limits);
-   return JSON.stringify({text:JSON.parse(stdout).text||''});
+   return {text:JSON.parse(stdout).text||''};
   }
   await run(cli,['text-to-speech','convert','--voice-id',voiceId,'--model-id','eleven_v4','--language-code','yo','--text',text,'--output',file],limits);
   return await readFile(file);
@@ -50,6 +50,7 @@ if(pilotOrigin){
  sessionSeconds=SESSION_SECONDS;
 }
 const COOKIE='__Host-yoruba';
+const adminId=process.env.PILOT_ADMIN_ACCOUNT_ID;
 const HTML='text/html; charset=utf-8';
 const JSON_TYPE='application/json';
 const loginPage=pilot?await readFile(new URL('public/login.html',import.meta.url),'utf8'):'';
@@ -144,6 +145,9 @@ const JS='text/javascript; charset=utf-8';
 const files={
  '/':['index.html',HTML],'/app.js':['app.js',JS],'/lessons.mjs':['lessons.mjs',JS],'/history.mjs':['history.mjs',JS],'/speech.mjs':['speech.mjs',JS],'/mascot.png':['mascot.png','image/png']
 };
+const adminFiles={
+ '/admin':['admin.html',HTML],'/admin.js':['admin.js',JS],'/admin.css':['admin.css','text/css; charset=utf-8']
+};
 const appPosts=new Set(['/voice','/listen','/next','/report']);
 
 async function readBody(req,max) {
@@ -206,7 +210,16 @@ export async function handler(req,res){
   if(req.method==='GET'&&req.url==='/session'){
    const accountId=await pilot?.account(token);
    if(pilot&&!accountId)throw problem('Connecte-toi pour continuer.',401);
-   return send(200,JSON_TYPE,JSON.stringify(pilot?{pilot:true,accountId}:{pilot:false}));
+   return send(200,JSON_TYPE,JSON.stringify(pilot?{pilot:true,accountId,...(accountId===adminId&&{admin:true})}:{pilot:false}));
+  }
+  if(pilot&&req.method==='GET'&&(req.url==='/admin/data'||Object.hasOwn(adminFiles,req.url))){
+   const accountId=await pilot.account(token);
+   if(!accountId&&req.url==='/admin')return redirect('/login');
+   if(!accountId)throw problem('Connecte-toi pour continuer.',401);
+   if(accountId!==adminId)throw problem('Accès réservé à l’administration.',403);
+   if(req.url==='/admin/data')return send(200,JSON_TYPE,JSON.stringify(await pilot.overview(adminId)));
+   const [name,type]=adminFiles[req.url];
+   return send(200,type,await readFile(new URL('public/'+name,import.meta.url)));
   }
   if(req.method==='GET'&&Object.hasOwn(files,req.url)){
    if(pilot&&req.url!=='/mascot.png'&&!await pilot.account(token)){
@@ -218,7 +231,14 @@ export async function handler(req,res){
    return send(200,type,await readFile(new URL('public/'+name,import.meta.url)),cache);
   }
   if(req.method!=='POST'||!appPosts.has(req.url))throw problem('Introuvable.',404);
-  if(pilot&&!await pilot.account(token))throw problem('Connecte-toi pour continuer.',401);
+  const accountId=await pilot?.account(token);
+  if(pilot&&!accountId)throw problem('Connecte-toi pour continuer.',401);
+
+  const completed=async metrics=>{
+   if(!pilot)return;
+   try{await pilot.recordCompleted(accountId,metrics);}
+   catch{console.warn('Pilot activity counter update failed',req.url);}
+  };
 
   const charge=async usage=>{
    if(!pilot)return;
@@ -241,8 +261,12 @@ export async function handler(req,res){
    try{body=JSON.parse(raw)}catch{throw problem('JSON invalide.')}
    if(!body||typeof body!=='object'||Array.isArray(body))throw problem('JSON invalide.');
   }
-  if(req.url==='/next'||req.url==='/report')
-   return send(200,JSON_TYPE,JSON.stringify(await dialogue(body,req.url==='/report',charge)));
+  if(req.url==='/next'||req.url==='/report'){
+   const report=req.url==='/report';
+   const result=await dialogue(body,report,charge);
+   if(report)await completed({report:1});
+   return send(200,JSON_TYPE,JSON.stringify(result));
+  }
   const headers={'xi-api-key':process.env.ELEVENLABS_API_KEY};
   if(audio){
    const type=(req.headers['content-type']||'').split(';')[0];
@@ -254,15 +278,21 @@ export async function handler(req,res){
     file=wav;
     fileType='audio/wav';
    }
-   if(!process.env.ELEVENLABS_API_KEY)return send(200,JSON_TYPE,await viaElevenCli(true,file,fileType));
-   const form=new FormData();
-   form.set('file',new Blob([file],{type:fileType}),'reponse.'+fileType.split('/')[1]);
-   form.set('model_id','scribe_v2');
-   form.set('language_code','yor');
-   form.set('tag_audio_events','false');
-   form.append('keyterms','Tiakola');
-   const r=await upstream('https://api.elevenlabs.io/v1/speech-to-text',{method:'POST',headers,body:form},'ElevenLabs');
-   return send(200,JSON_TYPE,JSON.stringify({text:(await r.json()).text||''}));
+   let text;
+   if(!process.env.ELEVENLABS_API_KEY){
+    ({text}=await viaElevenCli(true,file,fileType));
+   }else{
+    const form=new FormData();
+    form.set('file',new Blob([file],{type:fileType}),'reponse.'+fileType.split('/')[1]);
+    form.set('model_id','scribe_v2');
+    form.set('language_code','yor');
+    form.set('tag_audio_events','false');
+    form.append('keyterms','Tiakola');
+    const r=await upstream('https://api.elevenlabs.io/v1/speech-to-text',{method:'POST',headers,body:form},'ElevenLabs');
+    ({text}=await r.json());
+   }
+   if(typeof text==='string'&&text.trim())await completed({message:1});
+   return send(200,JSON_TYPE,JSON.stringify({text:text||''}));
   }
   if(typeof body.text!=='string'||!body.text.trim()||body.text.length>1400)throw problem('Phrase invalide.');
   await charge({voiceCharacters:body.text.length,elevenLabsCredits:body.text.length});

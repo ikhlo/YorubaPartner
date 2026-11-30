@@ -5,7 +5,7 @@ import { readSpeech } from './speech.mjs';
 
 const view=document.querySelector('main');
 const reviewTheme='vocabulary-review';
-let session, historyStore, authChannel;
+let session, historyStore, authChannel, isAdmin;
 const el=id=>document.getElementById(id);
 function button(id,fn){el(id).onclick=fn}
 function control(parent,label,onClick){
@@ -28,6 +28,7 @@ function home(){
   card.append(lesson.description);
  }
  button('history',()=>showHistory());
+ if(isAdmin)el('history').parentElement.insertAdjacentHTML('beforeend','<a class="admin-link" href="/admin">Administration ↗</a>');
  const notice=el('history-status'), review=el('review');
  loadReview(review,notice);
 }
@@ -464,6 +465,7 @@ async function init(){
   if(!response.ok)throw Error();
   const auth=await response.json();
   if(auth.pilot&&(typeof auth.accountId!=='string'||!auth.accountId))throw Error();
+  isAdmin=auth.admin===true;
   try{historyStore=await openHistory(auth.pilot?'pilot:'+auth.accountId:'local')}
   catch{historyStore=null}
   if(auth.pilot){

@@ -12,7 +12,7 @@ ElevenLabs reçoit les réponses audio pour la transcription et les phrases à v
 
 ## Développement sur Mac
 
-Utiliser Node.js 24 et démarrer avec `node server.mjs`, puis ouvrir http://localhost:4173. Les variables peuvent être fournies dans l’environnement ou dans un fichier privé `.env.local` à la racine.
+Utiliser Node.js 24, installer les dépendances avec `npm ci`, puis démarrer avec `node server.mjs`, puis ouvrir http://localhost:4173. Les variables peuvent être fournies dans l’environnement ou dans un fichier privé `.env.local` à la racine.
 
 | Variable | Utilisation |
 | --- | --- |
@@ -35,6 +35,7 @@ docker volume create yoruba-data
 docker run -d --name yoruba-partner --restart unless-stopped \
   -p 127.0.0.1:4183:4173 -v yoruba-data:/data \
   -e PILOT_ORIGIN=https://yoruba.example.org \
+  -e PILOT_LLM_CALL_LIMIT=60 -e PILOT_ELEVENLABS_CREDIT_LIMIT=2500 \
   -e OPENAI_API_KEY -e ELEVENLABS_API_KEY yoruba-partner
 ```
 
@@ -48,4 +49,21 @@ docker exec yoruba-partner node pilot-admin.mjs list
 docker exec yoruba-partner node pilot-admin.mjs revoke IDENTIFIANT
 ```
 
-Sur Mac hors Docker, les mêmes commandes Node utilisent la variable `PILOT_DB` du serveur. La création affiche le code une fois. Remettre à chaque élève son propre code. Une invitation est valable trente jours, avec un plafond cumulé de vingt minutes de réponses audio, 40 000 caractères de synthèse et 500 appels aux fournisseurs. La session de connexion dure jusqu’à sept jours. La révocation coupe aussi les connexions déjà ouvertes.
+Sur Mac hors Docker, les mêmes commandes Node utilisent la variable `PILOT_DB` du serveur. La création affiche le code une fois. Remettre à chaque élève son propre code. Une invitation est valable quinze jours à partir de sa création, avec un plafond cumulé de vingt minutes de réponses audio, 40 000 caractères de synthèse et 500 appels aux fournisseurs. Le code est réutilisable sur plusieurs appareils pendant cette fenêtre. Les sessions se terminent au plus tard à l’expiration du code. La révocation coupe aussi les connexions déjà ouvertes.
+
+## Vercel
+
+Le point d’entrée `api/index.mjs` utilise le serveur Node.js et un binaire ffmpeg Linux. PostgreSQL conserve les invitations, les sessions et les réservations de crédits entre les déploiements.
+
+| Variable de production | Usage |
+| --- | --- |
+| `PILOT_DATABASE_URL` ou `DATABASE_URL` | URL PostgreSQL dédiée à l’application, de préférence avec un pool de connexions |
+| `ELEVENLABS_API_KEY` | Secret serveur pour la transcription, la synthèse et, si la réserve est activée, la lecture du solde de l’abonnement |
+| `PILOT_ELEVENLABS_CREDIT_LIMIT` | Budget total de la classe en crédits estimés, fixé à 2 500 pour le pilote |
+| `PILOT_ELEVENLABS_RESERVE` | Solde à préserver sur le compte, fixé à 20 000. Chaque appel audio consulte le solde avant de démarrer |
+| `PILOT_LLM_CALL_LIMIT` | Budget total de la classe en appels de dialogue et de bilan, fixé à 60 |
+| `PILOT_ORIGIN` | Origine HTTPS canonique si différente de celle fournie par Vercel |
+
+Le dialogue utilise GPT-4.1 mini. Sur Vercel, fournir `OPENAI_API_KEY` comme secret serveur pour la facturation directe. Sans clé, le serveur utilise AI Gateway et l’identité OIDC du projet si cette option est activée sur le compte Vercel. L’hébergement utilise les quotas du projet Vercel. Les plafonds pédagogiques ne se renouvellent pas automatiquement. Les appels échoués après réservation peuvent consommer une partie du budget applicatif. La réserve du compte dépend du solde communiqué par ElevenLabs et des autres applications qui peuvent l’utiliser simultanément.
+
+Pour transférer l’ancien pilote, arrêter le serveur de classe SQLite, puis exécuter `node pilot-migrate.mjs` avec `PILOT_DB` et l’URL PostgreSQL. La migration copie les empreintes des codes sans écrire les codes en clair. Elle est relançable et ramène les anciennes invitations à quinze jours depuis leur création. Pour administrer ces invitations après migration, utiliser `node pilot-admin.mjs list`, `create` ou `revoke` avec la même URL PostgreSQL. L’historique IndexedDB reste sur son domaine d’origine.

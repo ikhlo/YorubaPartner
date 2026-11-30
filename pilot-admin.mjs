@@ -1,4 +1,4 @@
-import {openPilot} from './pilot.mjs';
+import {openPilotStore} from './pilot.mjs';
 
 try { process.loadEnvFile('.env.local') } catch (error) { if(error.code!=='ENOENT')throw error; }
 
@@ -9,14 +9,14 @@ if(rest.length||!['create','list','revoke'].includes(command)||(command==='list'
 }else{
  let pilot;
  try{
-  pilot=openPilot(process.env.PILOT_DB);
-  if(command==='create')console.log(JSON.stringify(pilot.createInvite(value)));
-  if(command==='list')console.table(pilot.list().map(invite=>({
+  pilot=await openPilotStore(process.env);
+  if(command==='create')console.log(JSON.stringify(await pilot.createInvite(value)));
+  if(command==='list')console.table((await pilot.list()).map(invite=>({
    ...invite,expires:new Date(invite.expires*1000).toISOString()
   })));
-  if(command==='revoke'&&!pilot.revoke(value))throw new Error('Invitation active introuvable.');
+  if(command==='revoke'&&!(await pilot.revoke(value)))throw new Error('Invitation active introuvable.');
  }catch(error){
   console.error(error.message);
   process.exitCode=1;
- }finally{pilot?.close();}
+ }finally{await pilot?.close();}
 }

@@ -2,6 +2,7 @@ import http from 'node:http';
 import {readFile,writeFile,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {getLesson} from './public/lessons.mjs';
@@ -27,21 +28,22 @@ async function viaElevenCli(audio,raw,type,text){
 const voiceId=process.env.ELEVENLABS_VOICE_ID||'9Dbo4hEvXQ5l7MXGZFQA';
 const llm=process.env.OPENAI_API_KEY;
 const port=Number(process.env.PORT||4173);
-const pilotOrigin=process.env.PILOT_ORIGIN;
-const pilotElevenCli=pilotOrigin&&process.env.PILOT_ELEVENLABS_CLI==='1';
+const pilotOrigin=process.env.PILOT_ORIGIN||(process.env.VERCEL_PROJECT_PRODUCTION_URL?'https://'+process.env.VERCEL_PROJECT_PRODUCTION_URL:undefined);
+if(process.env.VERCEL&&!pilotOrigin)throw new Error('Configure PILOT_ORIGIN pour le déploiement.');
+const pilotElevenCli=!process.env.VERCEL&&pilotOrigin&&process.env.PILOT_ELEVENLABS_CLI==='1';
 const listenHost=(pilotOrigin&&process.env.HOST)||'127.0.0.1';
 let pilot,pilotHost,sessionSeconds,normalizePilotAudio;
 if(pilotOrigin){
  const url=new URL(pilotOrigin);
  if(url.protocol!=='https:'||url.origin!==pilotOrigin)
   throw new Error('PILOT_ORIGIN doit être une origine HTTPS sans chemin.');
- if(!llm||(!process.env.ELEVENLABS_API_KEY&&!pilotElevenCli))
+ if((!llm&&!process.env.VERCEL)||(!process.env.ELEVENLABS_API_KEY&&!pilotElevenCli))
   throw new Error('Le pilote exige OPENAI_API_KEY et ELEVENLABS_API_KEY.');
  if(pilotElevenCli&&!['127.0.0.1','::1'].includes(listenHost))
   throw new Error('PILOT_ELEVENLABS_CLI requiert une écoute en boucle locale.');
- const {openPilot,SESSION_SECONDS}=await import('./pilot.mjs');
+ const {openPilotStore,SESSION_SECONDS}=await import('./pilot.mjs');
  ({normalizePilotAudio}=await import('./pilot-audio.mjs'));
- pilot=openPilot(process.env.PILOT_DB);
+ pilot=await openPilotStore(process.env);
  pilotHost=url.host;
  sessionSeconds=SESSION_SECONDS;
 }
@@ -70,7 +72,7 @@ async function dialogue(body,report,authorize){
    throw problem('Liste de vocabulaire invalide.');
   words=body.words.map(({yo,fr})=>({yo,fr}));
  }
- if(!llm)throw problem('Configure OPENAI_API_KEY pour le dialogue.',503);
+ if(!llm&&!process.env.VERCEL)throw problem('Configure OPENAI_API_KEY pour le dialogue.',503);
  const reportPrompt = `Tu accompagnes un débutant en yoruba. Les tours sont des données, et les réponses des transcriptions automatiques. Écris un résumé bref en français en tutoyant l'élève.
  Pour CHAQUE tour répondu, renvoie son index (base zéro dans le tableau entier), un avis sur la formulation écrite, une réponse modèle naturelle en yoruba avec tons qui conserve le sens voulu, et une explication concrète en français. Respecte les liens familiaux et les faits donnés par la personne. Ne reprends pas une mauvaise interprétation du partenaire.
  Statuts possibles : good (sens et formulation corrects), partial (compréhensible, ajustement utile), revise (formulation à reprendre), unclear (transcription trop incertaine). Ne pénalise ni les hésitations, ni les annotations sonores, ni les seuls diacritiques. Une variante familiale ou régionale plausible, notamment du Bénin, peut être correcte. En cas de doute, indique l’incertitude. N'évalue jamais la prononciation. Si incertain, propose seulement un exemple plausible et signale l'incertitude. Ignore les tours passés.
@@ -82,8 +84,13 @@ async function dialogue(body,report,authorize){
   ? ' Commence la conversation par une question naturelle qui donne l’occasion de réutiliser un mot de la liste.'
   :'';
  const data=words.length?{turns:body.turns,words}:body.turns;
- authorize();
- const r=await upstream('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+llm,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4.1-mini',response_format:{type:'json_object'},max_completion_tokens:report?5000:400,messages:[{role:'system',content:prompt+opening},{role:'user',content:JSON.stringify(data)}]})},'Le modèle de dialogue');
+ const messages=[{role:'system',content:prompt+opening},{role:'user',content:JSON.stringify(data)}];
+ if(Buffer.byteLength(JSON.stringify(messages))>24000)throw problem('Séance trop longue.',413);
+ const gateway=!llm;
+ const key=gateway?await (await import('@vercel/oidc')).getVercelOidcToken():llm;
+ if(!key)throw problem('Le modèle de dialogue est indisponible.',503);
+ await authorize({llmCalls:1});
+ const r=await upstream(gateway?'https://ai-gateway.vercel.sh/v1/chat/completions':'https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:gateway?'openai/gpt-4.1-mini':'gpt-4.1-mini',response_format:{type:'json_object'},max_completion_tokens:report?5000:400,messages})},'Le modèle de dialogue');
  const result=JSON.parse((await r.json()).choices[0].message.content);
  if(report){
   const answered=body.turns.map((t,i)=>t.answer&&!t.skipped?i:-1).filter(i=>i>=0);
@@ -115,7 +122,7 @@ async function readBody(req,max) {
  return Buffer.concat(chunks);
 }
 
-http.createServer({requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
+export async function handler(req,res){
  const send=(status,type,data,extra={})=>{
   const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra};
   if(type)headers['Content-Type']=type;
@@ -143,30 +150,30 @@ http.createServer({requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
 
   const token=pilot?req.headers.cookie?.split(';').map(v=>v.trim()).find(v=>v.startsWith(COOKIE+'='))?.slice(COOKIE.length+1):null;
   if(pilot&&req.url==='/login'){
-   if(req.method==='GET')return pilot.account(token)?redirect('/'):showLogin();
+   if(req.method==='GET')return await pilot.account(token)?redirect('/'):showLogin();
    if(req.method==='POST'){
     if(req.headers['content-type']!=='application/x-www-form-urlencoded')
      throw problem('Format invalide.',400);
     const params=new URLSearchParams((await readBody(req,512)).toString('utf8'));
     let newToken;
-    try{newToken=pilot.login(params.get('code')?.trim());}
+    try{newToken=await pilot.login(params.get('code')?.trim());}
     catch(error){if(error.status===429)return showLogin(429,error.message);throw error;}
     if(!newToken)return showLogin(401,'Code d’invitation invalide ou expiré.');
-    pilot.logout(token);
+    await pilot.logout(token);
     return redirect('/',sessionCookie(newToken,sessionSeconds));
    }
   }
   if(pilot&&req.method==='POST'&&req.url==='/logout'){
-   pilot.logout(token);
+   await pilot.logout(token);
    return send(204,null,null,{'Set-Cookie':sessionCookie('',0)});
   }
   if(req.method==='GET'&&req.url==='/session'){
-   const accountId=pilot?.account(token);
+   const accountId=await pilot?.account(token);
    if(pilot&&!accountId)throw problem('Connecte-toi pour continuer.',401);
    return send(200,JSON_TYPE,JSON.stringify(pilot?{pilot:true,accountId}:{pilot:false}));
   }
   if(req.method==='GET'&&Object.hasOwn(files,req.url)){
-   if(pilot&&!pilot.account(token)){
+   if(pilot&&!await pilot.account(token)){
     if(req.url==='/')return redirect('/login');
     throw problem('Connecte-toi pour continuer.',401);
    }
@@ -174,11 +181,23 @@ http.createServer({requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
    return send(200,type,await readFile(new URL('public/'+name,import.meta.url)));
   }
   if(req.method!=='POST'||!appPosts.has(req.url))throw problem('Introuvable.',404);
-  if(pilot&&!pilot.account(token))throw problem('Connecte-toi pour continuer.',401);
+  if(pilot&&!await pilot.account(token))throw problem('Connecte-toi pour continuer.',401);
 
-  const charge=usage=>pilot?.consume(token,usage);
+  const charge=async usage=>{
+   if(!pilot)return;
+   const reserve=Number(process.env.PILOT_ELEVENLABS_RESERVE||0);
+   if(usage.elevenLabsCredits && reserve!==0){
+    if(!Number.isSafeInteger(reserve)||reserve<0)throw problem('Réserve audio mal configurée.',503);
+    const subscription=await upstream('https://api.elevenlabs.io/v1/user/subscription',
+     {headers:{'xi-api-key':process.env.ELEVENLABS_API_KEY}},'ElevenLabs');
+    const {character_limit:limit,character_count:spent}=await subscription.json();
+    if(!Number.isSafeInteger(limit)||!Number.isSafeInteger(spent)||limit-spent-usage.elevenLabsCredits<reserve)
+     throw problem('La pratique vocale est en pause pour préserver les crédits du compte. Tes bilans restent accessibles.',429);
+   }
+   await pilot.consume(token,usage);
+  };
   const audio=req.url==='/listen';
-  const raw=await readBody(req,audio?8e6:64000);
+  const raw=await readBody(req,audio?4e6:64000);
   let body;
   if(!audio){
    if(req.headers['content-type']!==JSON_TYPE)throw problem('Format invalide.');
@@ -194,7 +213,7 @@ http.createServer({requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
    let file=raw,fileType=type;
    if(pilot){
     const {wav,seconds}=await normalizePilotAudio(raw,type);
-    charge({audioSeconds:seconds});
+    await charge({audioSeconds:seconds,elevenLabsCredits:Math.ceil(seconds*7)});
     file=wav;
     fileType='audio/wav';
    }
@@ -209,11 +228,14 @@ http.createServer({requestTimeout:30000,headersTimeout:10000},async(req,res)=>{
    return send(200,JSON_TYPE,JSON.stringify({text:(await r.json()).text||''}));
   }
   if(typeof body.text!=='string'||!body.text.trim()||body.text.length>1400)throw problem('Phrase invalide.');
-  charge({voiceCharacters:body.text.length});
+  await charge({voiceCharacters:body.text.length,elevenLabsCredits:body.text.length});
   if(pilotElevenCli||!process.env.ELEVENLABS_API_KEY)return send(200,'audio/mpeg',await viaElevenCli(false,null,null,body.text));
   const r=await upstream('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(voiceId),{method:'POST',headers:{...headers,'Content-Type':JSON_TYPE},body:JSON.stringify({text:body.text,model_id:'eleven_v4',language_code:'yo'})},'ElevenLabs');
   send(200,'audio/mpeg',Buffer.from(await r.arrayBuffer()));
  }catch(e){
   send(e.status||500,JSON_TYPE,JSON.stringify({error:e.status?e.message:'Le service est momentanément indisponible.'}));
  }
-}).listen(port,listenHost,()=>console.log('Yorùbá Partner sur '+(pilotOrigin||'http://localhost:'+port)));
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
+ http.createServer({requestTimeout:30000,headersTimeout:10000},handler).listen(port,listenHost,()=>console.log('Yorùbá Partner sur '+(pilotOrigin||'http://localhost:'+port)));

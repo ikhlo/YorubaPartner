@@ -1,4 +1,10 @@
 import {execFile} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {existsSync} from 'node:fs';
+
+const require=createRequire(import.meta.url);
+let ffmpegPath='ffmpeg';
+try { const bundled=require('ffmpeg-static'); if(bundled&&existsSync(bundled))ffmpegPath=bundled; } catch (e) { if(e.code!=='MODULE_NOT_FOUND')throw e; }
 
 const MAX_SECONDS=90;
 const BYTES_PER_SECOND=32000;
@@ -11,7 +17,7 @@ export async function normalizePilotAudio(raw,type) {
  active++;
  try{
   const pcm=await new Promise((resolve,reject)=>{
-   const ffmpeg=execFile('ffmpeg',[
+   const ffmpeg=execFile(ffmpegPath,[
     '-hide_banner','-loglevel','error','-max_alloc','16777216',
     '-protocol_whitelist','pipe','-threads','1','-f',FORMATS[type],'-i','pipe:0',
     '-map','0:a:0','-t',String(MAX_SECONDS+1),'-ac','1','-ar','16000',

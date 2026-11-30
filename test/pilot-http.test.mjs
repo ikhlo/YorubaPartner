@@ -25,7 +25,7 @@ function http(port,path,{method='GET',headers={},body}={}) {
  });
 }
 
-test('pilot HTTP protects routes, enforces origin, and forwards only one of two final calls', {timeout:15000}, async t=>{
+test('pilot HTTP protects routes, enforces origin, protects the credit reserve and forwards only one final call', {timeout:15000}, async t=>{
  const listener=createServer().listen(0,'127.0.0.1');
  await once(listener,'listening');
  const {port}=listener.address();
@@ -41,10 +41,13 @@ test('pilot HTTP protects routes, enforces origin, and forwards only one of two 
  db.close();
 
  const mock='data:text/javascript,'+encodeURIComponent(
-  "globalThis.fetch=async()=>new Response('mock audio');");
+  `globalThis.fetch=async url=>String(url).endsWith('/user/subscription')
+    ? Response.json({character_limit:30000,character_count:9990})
+    : new Response('mock audio');`);
  const child=spawn(process.execPath,['--import',mock,'server.mjs'],{
   env:{...process.env,PORT:String(port),HOST:'127.0.0.1',PILOT_ORIGIN:origin,PILOT_DB:path,
-   PILOT_ELEVENLABS_CLI:'0',OPENAI_API_KEY:'mock',ELEVENLABS_API_KEY:'mock'},
+   PILOT_ELEVENLABS_CLI:'0',OPENAI_API_KEY:'mock',ELEVENLABS_API_KEY:'mock',
+   PILOT_LLM_CALL_LIMIT:'60',PILOT_ELEVENLABS_CREDIT_LIMIT:'2500',PILOT_ELEVENLABS_RESERVE:'20000'},
   stdio:['ignore','pipe','inherit']
  });
  const closed=once(child,'close');
@@ -64,15 +67,18 @@ test('pilot HTTP protects routes, enforces origin, and forwards only one of two 
  });
  assert.equal(login.status,303);
  const [cookie]=login.headers['set-cookie'];
- assert.match(cookie,/^__Host-yoruba=.{32}; Max-Age=604800; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+ assert.match(cookie,/^__Host-yoruba=.{32}; Max-Age=1296000; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
  const sessionHeaders={Cookie:cookie.split(';')[0]};
  const session=await http(port,'/session',{headers:sessionHeaders});
  assert.deepEqual(JSON.parse(session.body),{pilot:true,accountId:id});
  assert.equal((await http(port,'/app.js',{headers:sessionHeaders})).status,200);
 
- const say=()=>http(port,'/voice',{
-  method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},body:'{"text":"Báwo ni?"}'
+ const say=(text='Báwo ni?')=>http(port,'/voice',{
+  method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({text})
  });
+ const protectedBalance=await say('x'.repeat(11));
+ assert.equal(protectedBalance.status,429);
+ assert.match(protectedBalance.body,/préserver les crédits/);
  assert.deepEqual((await Promise.all([say(),say()])).map(r=>r.status).sort(),[200,429]);
  const logout=await http(port,'/logout',{method:'POST',headers:{...sessionHeaders,Origin:origin}});
  assert.equal(logout.status,204);

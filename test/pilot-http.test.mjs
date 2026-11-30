@@ -37,13 +37,22 @@ test('pilot HTTP protects routes, enforces origin, protects the credit reserve a
  const {id,code}=pilot.createInvite('élève');
  pilot.close();
  const db=new DatabaseSync(path);
- db.prepare('UPDATE invitations SET calls=499 WHERE id=?').run(id);
+ db.prepare('UPDATE invitations SET calls=497 WHERE id=?').run(id);
  db.close();
 
  const mock='data:text/javascript,'+encodeURIComponent(
-  `globalThis.fetch=async url=>String(url).endsWith('/user/subscription')
-    ? Response.json({character_limit:30000,character_count:9990})
-    : new Response('mock audio');`);
+  `globalThis.fetch=async (url, options)=>{
+    if(String(url).endsWith('/user/subscription'))
+      return Response.json({character_limit:30000,character_count:9990});
+    if(!String(url).endsWith('/chat/completions'))return new Response('mock audio');
+    const body=JSON.parse(options.body);
+    const report=body.messages[0].content.includes('Pour CHAQUE tour');
+    const expected=report?'gpt-6-luna':'gpt-4.1-mini';
+    if(body.model!==expected||body.reasoning_effort!==(report?'low':undefined))
+      return new Response(null,{status:400});
+    const result=report?{summary:'Résumé de test',feedback:[],vocabulary:[]}:{yo:'Báwo ni?',fr:'Comment vas-tu ?'};
+    return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
+  }`);
  const child=spawn(process.execPath,['--import',mock,'server.mjs'],{
   env:{...process.env,PORT:String(port),HOST:'127.0.0.1',PILOT_ORIGIN:origin,PILOT_DB:path,
    PILOT_ELEVENLABS_CLI:'0',OPENAI_API_KEY:'mock',ELEVENLABS_API_KEY:'mock',
@@ -72,6 +81,14 @@ test('pilot HTTP protects routes, enforces origin, protects the credit reserve a
  const session=await http(port,'/session',{headers:sessionHeaders});
  assert.deepEqual(JSON.parse(session.body),{pilot:true,accountId:id});
  assert.equal((await http(port,'/app.js',{headers:sessionHeaders})).status,200);
+
+ for(const route of ['/next','/report']){
+  const result=await http(port,route,{
+   method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify({theme:'intro',turns:[]})
+  });
+  assert.equal(result.status,200);
+ }
 
  const say=(text='Báwo ni?')=>http(port,'/voice',{
   method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({text})

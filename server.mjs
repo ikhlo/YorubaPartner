@@ -90,7 +90,19 @@ async function dialogue(body,report,authorize){
  const key=gateway?await (await import('@vercel/oidc')).getVercelOidcToken():llm;
  if(!key)throw problem('Le modèle de dialogue est indisponible.',503);
  await authorize({llmCalls:1});
- const r=await upstream(gateway?'https://ai-gateway.vercel.sh/v1/chat/completions':'https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:gateway?'openai/gpt-4.1-mini':'gpt-4.1-mini',response_format:{type:'json_object'},max_completion_tokens:report?5000:400,messages})},'Le modèle de dialogue');
+ const model=report?'gpt-6-luna':'gpt-4.1-mini';
+ const request={
+  model:gateway?'openai/'+model:model,
+  response_format:{type:'json_object'},
+  max_completion_tokens:report?5000:400,
+  messages,
+  ...(report?{reasoning_effort:'low'}:{})
+ };
+ const r=await upstream(
+  gateway?'https://ai-gateway.vercel.sh/v1/chat/completions':'https://api.openai.com/v1/chat/completions',
+  {method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(request)},
+  report?'Le modèle de bilan':'Le modèle de dialogue'
+ );
  const result=JSON.parse((await r.json()).choices[0].message.content);
  if(report){
   const answered=body.turns.map((t,i)=>t.answer&&!t.skipped?i:-1).filter(i=>i>=0);

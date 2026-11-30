@@ -17,7 +17,7 @@ function control(parent,label,onClick){
 }
 function home(){
  const intro=getLesson('intro');
- view.innerHTML='<h1>On parle yorùbá ?</h1><section class="panel"><h2 id="intro-title"></h2><p id="intro-description"></p><button class="primary" id="intro">Commencer la conversation →</button></section><div class="actions" aria-label="Mes séances"><button id="history">Historique des séances</button><button id="review" disabled>Reprendre mes mots</button></div><p id="history-status" role="status"></p><div class="cards" id="lessons"></div><p><small>Le micro sert à transcrire ta réponse avec ElevenLabs. Le texte de la séance sert aux relances et au bilan avec OpenAI.</small></p>';
+ view.innerHTML='<h1 id="home-heading" tabindex="-1">On parle yorùbá ?</h1><section class="panel"><h2 id="intro-title"></h2><p id="intro-description"></p><button class="primary" id="intro">Commencer la conversation →</button></section><div class="actions" aria-label="Mes séances"><button id="history">Historique des séances</button><button id="review" disabled>Reprendre mes mots</button></div><p id="history-status" role="status"></p><div class="cards" id="lessons"></div><p><small>Le micro sert à transcrire ta réponse avec ElevenLabs. Le texte de la séance sert aux relances et au bilan avec OpenAI.</small></p>';
  el('intro-title').textContent=intro.title;
  el('intro-description').textContent=intro.description.replace('ton partenaire','Folashade');
  button('intro',()=>start(intro.id));
@@ -27,9 +27,21 @@ function home(){
   line(card,lesson.title+' ↗','strong');
   card.append(lesson.description);
  }
- button('history',showHistory);
+ button('history',()=>showHistory());
  const notice=el('history-status'), review=el('review');
  loadReview(review,notice);
+}
+function goHome(){
+ if(session){
+  if(!session.release&&session.turns.length&&
+     !confirm('Quitter la séance en cours ? Tu peux la terminer d’abord pour garder le bilan.'))return;
+  session.controller.abort();
+  if(session.release)session.release();else release(session);
+  session=null;
+ }
+ home();
+ scrollTo(0,0);
+ el('home-heading').focus({preventScroll:true});
 }
 function reviewSelection(entries){
  return reviewWords(entries).filter(w=>w.yo.length<=200&&w.fr.length<=200).slice(0,8)
@@ -46,10 +58,11 @@ async function loadReview(review,notice){
 const historyDate=new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeStyle:'short'});
 const historyMonth=new Intl.DateTimeFormat('fr-FR',{month:'long',year:'numeric'});
 const historySearch=text=>String(text??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
-async function showHistory(){
- view.innerHTML='<button class="back" id="home">Choisir une situation</button><h1 id="history-title" tabindex="-1">Historique des séances</h1><p>Les séances et les mots restent dans ce navigateur.</p><p id="history-status" role="status">Chargement…</p><div class="history-filters" id="history-filters" hidden><label>Rechercher<input id="history-search" type="search" placeholder="Un mot, une réponse…" autocomplete="off"></label><label>Situation<select id="history-theme"><option value="">Toutes les situations</option></select></label></div><p id="history-count" role="status"></p><section id="history-list" aria-label="Séances enregistrées"></section><div class="actions" id="history-more"></div><div class="actions" id="history-clear"></div>';
- button('home',home);
- el('history-title').focus();
+async function showHistory({query='',situation='',visible=12,scroll=0,opened}={}){
+ view.innerHTML='<button class="back" id="home">← Accueil</button><h1 id="history-title" tabindex="-1">Historique des séances</h1><p>Les séances et les mots restent dans ce navigateur.</p><p id="history-status" role="status">Chargement…</p><div class="history-filters" id="history-filters" hidden><label>Rechercher<input id="history-search" type="search" placeholder="Un mot, une réponse…" autocomplete="off"></label><label>Situation<select id="history-theme"><option value="">Toutes les situations</option></select></label></div><p id="history-count" role="status"></p><section id="history-list" aria-label="Séances enregistrées"></section><div class="actions" id="history-more"></div><div class="actions" id="history-clear"></div>';
+ button('home',goHome);
+ scrollTo(0,0);
+ el('history-title').focus({preventScroll:true});
  const notice=el('history-status'), list=el('history-list');
  try{
   let entries=await historyStore.list();
@@ -62,7 +75,9 @@ async function showHistory(){
   for(const id of new Set(entries.map(entry=>entry.theme))){
    const option=document.createElement('option');option.value=id;option.textContent=getLesson(id)?.title??'Conversation';theme.append(option);
   }
-  let limit=12;
+  search.value=query;
+  if([...theme.options].some(option=>option.value===situation))theme.value=situation;
+  let limit=visible,returnFocus;
   async function remove(confirmed,work){
    if(!confirmed)return;
    try{await work();if(list.isConnected){entries=await historyStore.list();render()}}
@@ -90,7 +105,11 @@ async function showHistory(){
     line(row,historyDate.format(entry.date)+' · '+entry.turns.length+' échange'+(entry.turns.length>1?'s':''),'small');
     line(row,entry.report?.summary??'Bilan indisponible pour cette séance.');
     const actions=document.createElement('div');actions.className='actions';
-    control(actions,'Voir le bilan',()=>showReport(entry,{archived:true}));
+    const open=control(actions,'Voir le bilan',()=>{
+     const fromHistory={query:search.value,situation:theme.value,visible:limit,scroll:scrollY,opened:entry.id};
+     showReport(entry,{archived:true,fromHistory});
+    });
+    if(entry.id===opened)returnFocus=open;
     const removeEntry=control(actions,'Supprimer',()=>remove(confirm('Supprimer cette séance, ses mots et son audio éventuel ?'),()=>historyStore.remove(entry.id)));
     removeEntry.setAttribute('aria-label','Supprimer la séance du '+historyDate.format(entry.date));
     row.append(actions);list.append(row);
@@ -100,6 +119,8 @@ async function showHistory(){
   search.oninput=theme.onchange=()=>{limit=12;render()};
   control(el('history-clear'),'Effacer tout l’historique',()=>remove(confirm('Supprimer toutes tes séances, tes mots et leurs audios éventuels dans ce navigateur ?'),()=>historyStore.clear()));
   render();
+  returnFocus?.focus({preventScroll:true});
+  scrollTo(0,scroll);
  }catch{notice.textContent='L’historique est indisponible dans ce navigateur.'}
 }
 async function post(s,path,value,signal=s.controller.signal){
@@ -274,11 +295,12 @@ function finish(s){
  session=null;s.controller.abort();release(s);
  showReport(s);
 }
-async function showReport(s,{archived=false}={}){
+async function showReport(s,{archived=false,fromHistory}={}){
  const report=session={controller:new AbortController()};
- view.innerHTML='<section class="recap-head"><small id="recap-title"></small><h1 id="recap-heading" tabindex="-1">Bilan de séance</h1><div id="report"></div></section><p id="save-status" role="status"></p><section id="rows" aria-label="Échanges de la séance"></section><section id="words" hidden></section><button class="primary" id="home"></button>';
+ view.innerHTML='<nav class="report-nav" aria-label="Navigation du bilan"><button id="back-history-top">← Retour à l’historique</button></nav><section class="recap-head"><small id="recap-title"></small><h1 id="recap-heading" tabindex="-1">Bilan de séance</h1><div id="report"></div></section><p id="save-status" role="status"></p><section id="rows" aria-label="Échanges de la séance"></section><section id="words" hidden></section><div class="actions"><button class="primary" id="back-history-bottom">← Retour à l’historique</button><button id="home">Accueil</button></div>';
  el('recap-title').textContent=getLesson(s.theme)?.title??'Conversation';
- el('recap-heading').focus();
+ scrollTo(0,0);
+ el('recap-heading').focus({preventScroll:true});
  const saveStatus=el('save-status');
  const saved=!archived&&s.turns.length&&Promise.resolve().then(()=>historyStore.save(historyEntry(s,null))).then(()=>true,()=>{
   saveStatus.textContent='La séance n’a pas pu être enregistrée dans ce navigateur.';
@@ -295,8 +317,15 @@ async function showReport(s,{archived=false}={}){
   session=null;
  }
  report.release=leave;
- el('home').textContent=archived?'Retour à l’historique':'Choisir une situation';
- button('home',()=>{leave();if(archived)showHistory();else home()});
+ async function returnToHistory(){
+  await saved;
+  if(session!==report)return;
+  leave();
+  showHistory(fromHistory);
+ }
+ button('back-history-top',returnToHistory);
+ button('back-history-bottom',returnToHistory);
+ button('home',goHome);
  async function replay(key,source,notice,offset=0){
   const ticket=++playback;
   player.pause();
@@ -459,6 +488,11 @@ async function init(){
     }
    };
   }
+  el('brand-home').onclick=event=>{
+   if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+   event.preventDefault();
+   goHome();
+  };
   home();
  }catch{
   view.replaceChildren();

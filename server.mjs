@@ -142,7 +142,7 @@ async function dialogue(body,report,authorize){
 }
 const JS='text/javascript; charset=utf-8';
 const files={
- '/':['index.html',HTML],'/app.js':['app.js',JS],'/lessons.mjs':['lessons.mjs',JS],'/history.mjs':['history.mjs',JS],'/speech.mjs':['speech.mjs',JS]
+ '/':['index.html',HTML],'/app.js':['app.js',JS],'/lessons.mjs':['lessons.mjs',JS],'/history.mjs':['history.mjs',JS],'/speech.mjs':['speech.mjs',JS],'/mascot.png':['mascot.png','image/png']
 };
 const appPosts=new Set(['/voice','/listen','/next','/report']);
 
@@ -209,12 +209,13 @@ export async function handler(req,res){
    return send(200,JSON_TYPE,JSON.stringify(pilot?{pilot:true,accountId}:{pilot:false}));
   }
   if(req.method==='GET'&&Object.hasOwn(files,req.url)){
-   if(pilot&&!await pilot.account(token)){
+   if(pilot&&req.url!=='/mascot.png'&&!await pilot.account(token)){
     if(req.url==='/')return redirect('/login');
     throw problem('Connecte-toi pour continuer.',401);
    }
    const [name,type]=files[req.url];
-   return send(200,type,await readFile(new URL('public/'+name,import.meta.url)));
+   const cache=req.url==='/mascot.png'?{'Cache-Control':'public, max-age=3600'}:undefined;
+   return send(200,type,await readFile(new URL('public/'+name,import.meta.url)),cache);
   }
   if(req.method!=='POST'||!appPosts.has(req.url))throw problem('Introuvable.',404);
   if(pilot&&!await pilot.account(token))throw problem('Connecte-toi pour continuer.',401);

@@ -3,7 +3,7 @@ export const LESSONS = [
     id: 'intro',
     title: 'Faire connaissance',
     description: 'Salue ton partenaire, présente-toi et parle de ta famille.',
-    opening: {yo: 'Báwo ni?', fr: 'Comment vas-tu ?'},
+    opening: {yo: 'Orúkọ mi ni Folashade. Báwo ni?', fr: 'Je m’appelle Folashade. Comment vas-tu ?'},
     context: 'Une première rencontre. Salue la personne et fais connaissance en parlant du prénom, de l’âge et de la famille.'
   },
   {

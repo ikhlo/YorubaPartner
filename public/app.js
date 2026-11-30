@@ -1,6 +1,8 @@
 import { LESSONS, getLesson } from './lessons.mjs';
 import { historyEntry, openHistory, reviewWords } from './history.mjs';
 
+import { readSpeech } from './speech.mjs';
+
 const view=document.querySelector('main');
 const reviewTheme='vocabulary-review';
 let session, historyStore, authChannel;
@@ -17,7 +19,7 @@ function home(){
  const intro=getLesson('intro');
  view.innerHTML='<h1>On parle yorùbá ?</h1><section class="panel"><h2 id="intro-title"></h2><p id="intro-description"></p><button class="primary" id="intro">Commencer la conversation →</button></section><div class="actions" aria-label="Mes séances"><button id="history">Historique des séances</button><button id="review" disabled>Reprendre mes mots</button></div><p id="history-status" role="status"></p><div class="cards" id="lessons"></div><p><small>Le micro sert à transcrire ta réponse avec ElevenLabs. Le texte de la séance sert aux relances et au bilan avec OpenAI.</small></p>';
  el('intro-title').textContent=intro.title;
- el('intro-description').textContent=intro.description;
+ el('intro-description').textContent=intro.description.replace('ton partenaire','Folashade');
  button('intro',()=>start(intro.id));
  for(const lesson of LESSONS.filter(l=>l.id!==intro.id&&l.id!==reviewTheme)){
   const card=control(el('lessons'),'',()=>start(lesson.id));
@@ -42,46 +44,76 @@ async function loadReview(review,notice){
  }catch{notice.textContent='L’historique est indisponible dans ce navigateur.'}
 }
 const historyDate=new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeStyle:'short'});
+const historyMonth=new Intl.DateTimeFormat('fr-FR',{month:'long',year:'numeric'});
+const historySearch=text=>String(text??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 async function showHistory(){
- view.innerHTML='<button class="back" id="home">Choisir une situation</button><h1 id="history-title" tabindex="-1">Historique des séances</h1><p>Les séances et les mots restent dans ce navigateur.</p><p id="history-status" role="status">Chargement…</p><section id="history-list" aria-label="Séances enregistrées"></section>';
+ view.innerHTML='<button class="back" id="home">Choisir une situation</button><h1 id="history-title" tabindex="-1">Historique des séances</h1><p>Les séances et les mots restent dans ce navigateur.</p><p id="history-status" role="status">Chargement…</p><div class="history-filters" id="history-filters" hidden><label>Rechercher<input id="history-search" type="search" placeholder="Un mot, une réponse…" autocomplete="off"></label><label>Situation<select id="history-theme"><option value="">Toutes les situations</option></select></label></div><p id="history-count" role="status"></p><section id="history-list" aria-label="Séances enregistrées"></section><div class="actions" id="history-more"></div><div class="actions" id="history-clear"></div>';
  button('home',home);
  el('history-title').focus();
  const notice=el('history-status'), list=el('history-list');
  try{
-  const entries=await historyStore.list();
+  let entries=await historyStore.list();
   if(!list.isConnected)return;
   notice.textContent=entries.length?'':'Aucune séance enregistrée.';
   if(!entries.length)return;
+  const filters=el('history-filters'), clear=el('history-clear');
+  filters.hidden=false;
+  const search=el('history-search'), theme=el('history-theme'), count=el('history-count'), more=el('history-more');
+  for(const id of new Set(entries.map(entry=>entry.theme))){
+   const option=document.createElement('option');option.value=id;option.textContent=getLesson(id)?.title??'Conversation';theme.append(option);
+  }
+  let limit=12;
   async function remove(confirmed,work){
    if(!confirmed)return;
-   try{await work();if(list.isConnected)showHistory()}
+   try{await work();if(list.isConnected){entries=await historyStore.list();render()}}
    catch{notice.textContent='La suppression a échoué. Tu peux réessayer.'}
   }
-  for(const entry of entries){
-   const row=document.createElement('article');
-   row.className='row';
-   line(row,getLesson(entry.theme)?.title??'Conversation','h2');
-   line(row,historyDate.format(entry.date)+' · '+entry.turns.length+' échange'+(entry.turns.length>1?'s':''),'small');
-   if(entry.report)line(row,entry.report.summary);
-   const actions=document.createElement('div');
-   actions.className='actions';
-   control(actions,'Voir le bilan',()=>showReport(entry,{archived:true}));
-   const removeEntry=control(actions,'Supprimer',()=>remove(confirm('Supprimer cette séance, ses mots et son audio éventuel ?'),()=>historyStore.remove(entry.id)));
-   removeEntry.setAttribute('aria-label','Supprimer la séance du '+historyDate.format(entry.date));
-   row.append(actions);
-   list.append(row);
+  function render(){
+   list.replaceChildren();more.replaceChildren();
+   filters.hidden=!entries.length;clear.hidden=!entries.length;
+   const query=historySearch(search.value.trim()).split(/\s+/).filter(Boolean);
+   const matches=entries.filter(entry=>{
+    if(theme.value&&entry.theme!==theme.value)return false;
+    const text=[getLesson(entry.theme)?.title,entry.report?.summary,
+     ...(entry.report?.vocabulary??[]).flatMap(word=>[word.yo,word.fr,word.source]),
+     ...entry.turns.flatMap(turn=>[turn.question,turn.translation,turn.answer])].join(' ');
+    return query.every(word=>historySearch(text).includes(word));
+   });
+   count.textContent=matches.length+' séance'+(matches.length===1?'':'s')+(query.length||theme.value?' trouvée'+(matches.length===1?'':'s'):'');
+   if(!matches.length){line(list,entries.length?'Aucune séance ne correspond à ta recherche.':'Aucune séance enregistrée.');return}
+   let month='';
+   for(const entry of matches.slice(0,limit)){
+    const label=historyMonth.format(entry.date);
+    if(label!==month){month=label;const heading=line(list,label,'h2');heading.className='history-month'}
+    const row=document.createElement('article');row.className='history-card';row.dataset.theme=entry.theme;
+    line(row,getLesson(entry.theme)?.title??'Conversation','h3');
+    line(row,historyDate.format(entry.date)+' · '+entry.turns.length+' échange'+(entry.turns.length>1?'s':''),'small');
+    line(row,entry.report?.summary??'Bilan indisponible pour cette séance.');
+    const actions=document.createElement('div');actions.className='actions';
+    control(actions,'Voir le bilan',()=>showReport(entry,{archived:true}));
+    const removeEntry=control(actions,'Supprimer',()=>remove(confirm('Supprimer cette séance, ses mots et son audio éventuel ?'),()=>historyStore.remove(entry.id)));
+    removeEntry.setAttribute('aria-label','Supprimer la séance du '+historyDate.format(entry.date));
+    row.append(actions);list.append(row);
+   }
+   if(matches.length>limit)control(more,'Voir plus de séances',()=>{limit+=12;render()});
   }
-  const actions=document.createElement('div');
-  actions.className='actions';
-  control(actions,'Effacer tout l’historique',()=>remove(confirm('Supprimer toutes tes séances, tes mots et leurs audios éventuels dans ce navigateur ?'),()=>historyStore.clear()));
-  list.append(actions);
+  search.oninput=theme.onchange=()=>{limit=12;render()};
+  control(el('history-clear'),'Effacer tout l’historique',()=>remove(confirm('Supprimer toutes tes séances, tes mots et leurs audios éventuels dans ce navigateur ?'),()=>historyStore.clear()));
+  render();
  }catch{notice.textContent='L’historique est indisponible dans ce navigateur.'}
 }
-async function request(s,path,value){
+async function post(s,path,value,signal=s.controller.signal){
  const blob=value instanceof Blob;
- const r=await fetch('/'+path,{method:'POST',signal:s.controller.signal,headers:{'Content-Type':blob?value.type:'application/json'},body:blob?value:JSON.stringify(value)});
+ const r=await fetch('/'+path,{method:'POST',signal,headers:{'Content-Type':blob?value.type:'application/json'},body:blob?value:JSON.stringify(value)});
  if(r.status===401){disconnect();throw Error('Ta session a expiré.')}
- if(!r.ok)throw Error((await r.json()).error);
+ if(!r.ok){
+  const data=await r.json().catch(()=>({}));
+  throw Error(data.error||'Le service a interrompu la requête. Tu peux réessayer.');
+ }
+ return r;
+}
+async function request(s,path,value){
+ const r=await post(s,path,value);
  return path==='voice'?r.blob():r.json();
 }
 function status(text){el('status').textContent=text}
@@ -111,23 +143,88 @@ function stopListening(s){
  if(s.rec?.state==='recording'){s.rec.onstop=null;s.rec.stop()}
 }
 function release(s){
- stopListening(s);s.audio.pause();if(s.url)URL.revokeObjectURL(s.url);s.stream?.getTracks().forEach(t=>t.stop());s.ctx?.close().catch(()=>{});
+ stopListening(s);s.audio.onended=s.audio.onplaying=s.audio.onerror=null;s.audio.pause();s.audio.removeAttribute('src');s.audio.load();if(s.url)URL.revokeObjectURL(s.url);s.stream?.getTracks().forEach(t=>t.stop());s.ctx?.close().catch(()=>{});
 }
 async function speak(s){
  if(session!==s)return;
- s.phase='voice';busy('Le partenaire prépare sa voix…');el('yo').textContent=s.q.yo;el('fr').textContent='';
+ const {audio}=s;
+ const index=s.turns.length;
+ let blob=s.questions.get(index);
+ let loading=true, mediaFailed=false;
+ s.phase='voice';
+ busy('Folashade prépare sa réponse…');
+ el('yo').textContent='';
+ el('fr').textContent='';
+ const active=()=>session===s&&s.phase==='voice';
+ function prepare(url){
+  audio.pause();
+  if(s.url)URL.revokeObjectURL(s.url);
+  mediaFailed=false;
+  s.url=url;
+  audio.src=url;
+ }
+ function reveal(){el('yo').textContent=s.q.yo}
+ function fail(message){
+  if(!active())return;
+  loading=false;
+  audio.pause();
+  reveal();
+  status(message);
+  action('Réessayer l’audio',()=>speak(s));
+  const skip=el('skip');
+  skip.textContent='Continuer sans audio';
+  skip.onclick=()=>listen(s);
+  skip.hidden=false;
+ }
+ audio.onplaying=()=>{
+  if(active()){
+   reveal();
+   busy('Folashade parle…');
+  }
+ };
+ audio.onended=()=>{if(active())listen(s)};
+ audio.onerror=()=>{
+  if(!active())return;
+  mediaFailed=true;
+  if(!loading){
+   s.questions.delete(index);
+   fail('La réponse audio n’a pas pu être lue.');
+  }
+ };
+ async function play(){
+  const url=s.url;
+  try{await audio.play()}
+  catch(error){
+   if(!active()||url!==s.url||error.name==='AbortError'||mediaFailed)return;
+   reveal();
+   status('La réponse audio est prête.');
+   action('Écouter Folashade',play);
+  }
+ }
  try{
- const blob=await request(s,'voice',{text:s.q.yo});if(session!==s)return;
- s.questions.set(s.turns.length,blob);
- if(s.url)URL.revokeObjectURL(s.url);s.audio.src=s.url=URL.createObjectURL(blob);s.audio.onended=()=>listen(s);
- const play=async()=>{try{busy('Ton partenaire parle…');await s.audio.play()}catch{if(session===s){status('La question est prête.');action('Écouter la question',play)}}};
- await play();
- }catch(e){retry(s,e,()=>speak(s))}
+  if(!blob){
+   const signal=AbortSignal.any([s.controller.signal,AbortSignal.timeout(30000)]);
+   const response=await post(s,'voice',{text:s.q.yo,stream:true},signal);
+   if(!active())return;
+   const speech=await readSpeech(response,signal,prepare,play);
+   if(!active())return;
+   blob=speech.blob;
+   if(!blob.size)throw Error('La réponse audio est vide.');
+   s.questions.set(index,blob);
+   loading=false;
+   if(speech.streaming&&!mediaFailed)return;
+  }
+  loading=false;
+  prepare(URL.createObjectURL(blob));
+  await play();
+ }catch(error){
+  fail(error.name==='TimeoutError'?'La voix de Folashade met trop de temps à répondre.':error.message);
+ }
 }
 function retry(s,e,fn){if(session===s){status(e.message);action('Réessayer',fn)}}
 function listen(s){
  if(session!==s)return;
- s.phase='listen';status('À toi de parler…');el('skip').hidden=false;
+ s.phase='listen';status('À toi de parler…');const skip=el('skip');skip.hidden=false;skip.textContent='Passer';skip.onclick=()=>submit(s,null);
  const type=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
  if(!type){status('Ce navigateur ne prend pas en charge l’enregistrement. Essaie Safari ou Chrome.');return}
  const rec=s.rec=new MediaRecorder(s.stream,{mimeType:type});const chunks=[];let lastLoud=0,began=0;
@@ -168,7 +265,7 @@ function submit(s,answer){
  next(s);
 }
 async function next(s){
- busy('Ton partenaire réfléchit…');
+ busy('Folashade réfléchit…');
  try{const q=await request(s,'next',{theme:s.theme,turns:s.turns,words:s.words});if(session!==s)return;s.q=q;await speak(s)}
  catch(e){retry(s,e,()=>next(s))}
 }
@@ -240,7 +337,7 @@ async function showReport(s,{archived=false}={}){
   row.append(top);
   const notice=document.createElement('small');
   notice.setAttribute('role','status');
-  const partner=block(row,'partner','Ton partenaire');
+  const partner=block(row,'partner','Folashade');
   line(partner,t.question);
   partner.lastChild.lang='yo';
   line(partner,t.translation,'small');
@@ -250,11 +347,11 @@ async function showReport(s,{archived=false}={}){
     control(partner,'Reprendre cette question',()=>{leave();start(s.theme,{yo:t.question,fr:t.translation},s.words)});
    }
   }else{
-   const mine=block(row,'learner','Toi · transcription');
+   const mine=block(row,'learner','Ce que le micro a reconnu');
    line(mine,t.answer);
    const recording=s.recordings.get(i);
    if(recording)control(mine,'▷  Réécouter ma voix',()=>replay('mine'+i,()=>recording.blob,notice,recording.offset));
-   control(mine,'▷  Écouter la transcription',()=>replay('voice'+i,()=>request(report,'voice',{text:t.answer}),notice));
+   control(mine,'▷  Écouter le texte reconnu',()=>replay('voice'+i,()=>request(report,'voice',{text:t.answer}),notice));
    cards.set(i,{row,badge,notice});
   }
   row.append(notice);
@@ -264,7 +361,7 @@ async function showReport(s,{archived=false}={}){
   const {row,badge,notice}=cards.get(f.index);
   badge.className='rating '+f.status;
   badge.textContent={good:'✓  Bien formulé',partial:'◐  Presque',revise:'↻  À retravailler',unclear:'?  Transcription incertaine'}[f.status];
-  const part=block(row,'coaching',f.status==='unclear'?'Une réponse possible':'Formulation proposée');
+  const part=block(row,'coaching',f.status==='unclear'?'Une réponse possible à l’oral':'À dire à l’oral');
   const phrase=document.createElement('p');
   phrase.lang='yo';
   const model=f.model.normalize('NFC');
@@ -278,7 +375,11 @@ async function showReport(s,{archived=false}={}){
   }
   phrase.append(plain);part.append(phrase);
   line(part,f.note,'small');
-  control(part,'▷  Écouter la formulation',()=>replay('model'+f.index,()=>request(report,'voice',{text:f.model}),notice));
+  if(typeof f.oralCue==='string'&&f.oralCue.trim()){
+   line(part,'Repère de prononciation','h3');
+   line(part,f.oralCue,'small');
+  }
+  control(part,'▷  Écouter le modèle oral',()=>replay('model'+f.index,()=>request(report,'voice',{text:f.model}),notice));
  }
  function showResult(r){
   el('report').replaceChildren();

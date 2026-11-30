@@ -44,12 +44,19 @@ test('pilot HTTP protects routes, enforces origin, protects the credit reserve a
   `globalThis.fetch=async (url, options)=>{
     if(String(url).endsWith('/user/subscription'))
       return Response.json({character_limit:30000,character_count:9990});
-    if(!String(url).endsWith('/chat/completions'))return new Response('mock audio');
+    if(String(url).includes('/text-to-speech/')){
+      const body=JSON.parse(options.body);
+      if(!String(url).endsWith('/stream')||body.model_id!=='eleven_v4_turbo'||body.language_code!=='yo')
+        return new Response(null,{status:400});
+      return new Response('mock audio');
+    }
     const body=JSON.parse(options.body);
     const report=body.messages[0].content.includes('Pour CHAQUE tour');
     if(body.model!=='gpt-6-luna'||body.reasoning_effort!==(report?'low':'none'))
       return new Response(null,{status:400});
-    const result=report?{summary:'Résumé de test',feedback:[],vocabulary:[]}:{yo:'Báwo ni?',fr:'Comment vas-tu ?'};
+    const result=report
+      ? {summary:'Résumé de test',feedback:[{index:0,status:'good',model:'Mo wà dáadáa.',note:'Réponse claire.',highlights:['dáadáa']}],vocabulary:[]}
+      : {yo:'Báwo ni?',fr:'Comment vas-tu ?'};
     return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
   }`);
  const child=spawn(process.execPath,['--import',mock,'server.mjs'],{
@@ -84,18 +91,21 @@ test('pilot HTTP protects routes, enforces origin, protects the credit reserve a
  for(const route of ['/next','/report']){
   const result=await http(port,route,{
    method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},
-   body:JSON.stringify({theme:'intro',turns:[]})
+   body:JSON.stringify({theme:'intro',turns:[{answer:'Mo wa daadaa.',skipped:false}]})
   });
   assert.equal(result.status,200);
+  if(route==='/report')assert.match(JSON.parse(result.body).feedback[0].oralCue,/dáadáa.*ton haut/);
  }
 
  const say=(text='Báwo ni?')=>http(port,'/voice',{
-  method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({text})
+  method:'POST',headers:{...sessionHeaders,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({text,stream:true})
  });
  const protectedBalance=await say('x'.repeat(11));
  assert.equal(protectedBalance.status,429);
  assert.match(protectedBalance.body,/préserver les crédits/);
- assert.deepEqual((await Promise.all([say(),say()])).map(r=>r.status).sort(),[200,429]);
+ const replies=await Promise.all([say(),say()]);
+ assert.deepEqual(replies.map(r=>r.status).sort(),[200,429]);
+ assert.equal(replies.find(r=>r.status===200).body,'mock audio');
  const logout=await http(port,'/logout',{method:'POST',headers:{...sessionHeaders,Origin:origin}});
  assert.equal(logout.status,204);
  assert.match(logout.headers['set-cookie'][0],/Max-Age=0/);

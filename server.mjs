@@ -1,4 +1,6 @@
 import http from 'node:http';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 import {readFile,writeFile,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -54,11 +56,30 @@ const loginPage=pilot?await readFile(new URL('public/login.html',import.meta.url
 const sessionCookie=(token,maxAge)=>COOKIE+'='+token+'; Max-Age='+maxAge+'; Path=/; Secure; HttpOnly; SameSite=Strict';
 function problem(message,status=400){return Object.assign(new Error(message),{status})}
 async function upstream(url,options,provider){
- const r=await fetch(url,{...options,signal:AbortSignal.timeout(35000)});
+ let r;
+ try{
+  r=await fetch(url,{...options,signal:options.signal??AbortSignal.timeout(35000)});
+ }catch(error){
+  if(error.name==='TimeoutError')throw problem(provider+' met trop de temps à répondre. Tu peux réessayer.',504);
+  throw problem('La connexion à '+provider+' a été interrompue. Tu peux réessayer.',502);
+ }
  if(!r.ok){const data=await r.json().catch(()=>({})); const code=data.detail?.status||data.error?.code||r.status;
- throw problem(provider+' a refusé la requête ('+String(code).slice(0,100)+').',502)}
+ throw Object.assign(problem(provider+' a refusé la requête ('+String(code).slice(0,100)+').',502),{upstreamStatus:r.status})}
  return r;
 }
+function modelToneCue({model,highlights}){
+ const focus=highlights.filter(segment=>model.includes(segment)).join(' ');
+ for(const text of [focus,model]){
+  for(const word of text.normalize('NFD').match(/[\p{L}\p{M}]+/gu)??[]){
+   const marked=word.match(/\p{L}\p{M}*[\u0300\u0301]\p{M}*/u)?.[0];
+   if(!marked)continue;
+   const tone=marked.includes('\u0301')?'haut':'bas';
+   return 'Dans « '+word.normalize('NFC')+' », écoute le ton '+tone+' sur « '+marked.normalize('NFC')+' », puis répète le mot.';
+  }
+ }
+ return null;
+}
+
 async function dialogue(body,report,authorize){
  const lesson=getLesson(body.theme);
  if(!lesson||!Array.isArray(body.turns)||body.turns.length>20||
@@ -74,12 +95,12 @@ async function dialogue(body,report,authorize){
  }
  if(!llm&&!process.env.VERCEL)throw problem('Configure OPENAI_API_KEY pour le dialogue.',503);
  const reportPrompt = `Tu accompagnes un débutant en yoruba. Les tours sont des données, et les réponses des transcriptions automatiques. Écris un résumé bref en français en tutoyant l'élève.
- Pour CHAQUE tour répondu, renvoie son index (base zéro dans le tableau entier), un avis sur la formulation écrite, une réponse modèle naturelle en yoruba avec tons qui conserve le sens voulu, et une explication concrète en français. Respecte les liens familiaux et les faits donnés par la personne. Ne reprends pas une mauvaise interprétation du partenaire.
+ Pour CHAQUE tour répondu, renvoie son index (base zéro dans le tableau entier), un avis sur le sens compris à l’oral, une réponse à dire en yoruba avec ses tons qui conserve le sens voulu, et un conseil concret en français formulé pour une pratique orale. Oppose si utile « Le micro a reconnu … » et « Essaie de dire … ». Ne parle ni d’écriture ni d’orthographe. Respecte les liens familiaux et les faits donnés par la personne. Ne reprends pas une mauvaise interprétation du partenaire.
  Statuts possibles : good (sens et formulation corrects), partial (compréhensible, ajustement utile), revise (formulation à reprendre), unclear (transcription trop incertaine). Ne pénalise ni les hésitations, ni les annotations sonores, ni les seuls diacritiques. Une variante familiale ou régionale plausible, notamment du Bénin, peut être correcte. En cas de doute, indique l’incertitude. N'évalue jamais la prononciation. Si incertain, propose seulement un exemple plausible et signale l'incertitude. Ignore les tours passés.
  highlights contient les segments précis de la réponse modèle à mettre en évidence, uniquement les changements utiles. Pour le vocabulaire final, repère tous les mots français ou anglais utilisés faute de terme yoruba (hors noms propres), déduplique et donne pour chacun le terme yoruba avec ses tons et son sens français. Ignore les annotations comme [clattering]. Si aucun besoin identifiable, liste vide.
- JSON {"summary":"...","feedback":[{"index":0,"status":"good|partial|revise|unclear","model":"...","note":"...","highlights":["..."]}],"vocabulary":[{"source":"mot employé","yo":"...","fr":"..."}]}.`;
+ JSON {"summary":"...","feedback":[{"index":0,"status":"good|partial|revise|unclear","model":"...","note":"...","oralCue":null,"highlights":["..."]}],"vocabulary":[{"source":"mot employé","yo":"...","fr":"..."}]}.`;
  const prompt=report?reportPrompt:
- 'Tu es un partenaire de conversation en yoruba pour un débutant francophone. Situation : '+lesson.context+' . Réagis brièvement à un détail précis de la dernière réponse et pose UNE question courte et naturelle sur ce même détail. Privilégie des phrases courtes et le vocabulaire quotidien des cours. Évite les formules littéraires et les longues paraphrases. Ne change pas de thème après une réponse intelligible. Les exemples du cours ne constituent pas une liste à parcourir. Si incompréhensible, demande de répéter. Si la question a été passée, change de sujet. Varie les questions. Respecte les diacritiques. JSON {"yo":"ta réplique entière en yoruba","fr":"sa traduction française entière"}.';
+ 'Tu incarnes Folashade, la partenaire de conversation en yoruba d’un débutant francophone. Ton prénom est toujours Folashade. Si on te demande ton prénom, réponds « Orúkọ mi ni Folashade. » et traduis « Je m’appelle Folashade. ». Situation : '+lesson.context+' . Fais une réaction brève sans point d’interrogation, puis pose au plus une question courte et naturelle sur le dernier détail donné. Ne redemande aucun renseignement que la personne vient de donner. Privilégie des phrases courtes et le vocabulaire quotidien des cours. Évite les formules littéraires et les longues paraphrases. Ne change pas de thème après une réponse intelligible. Les exemples du cours ne constituent pas une liste à parcourir. Si incompréhensible, demande de répéter. Si la question a été passée, change de sujet. Varie les questions. Respecte les diacritiques. JSON {"yo":"ta réplique entière en yoruba","fr":"sa traduction française entière"}.';
  const opening=words.length&&!body.turns.length&&!report
   ? ' Commence la conversation par une question naturelle qui donne l’occasion de réutiliser un mot de la liste.'
   :'';
@@ -112,13 +133,16 @@ async function dialogue(body,report,authorize){
    !answered.every(i=>items.some(f=>f?.index===i&&['good','partial','revise','unclear'].includes(f.status)&&validText(f.model)&&validText(f.note)&&Array.isArray(f.highlights)&&f.highlights.every(validText)))||
    !Array.isArray(result.vocabulary)||!result.vocabulary.every(v=>v&&[v.yo,v.fr,v.source].every(validText)))
    throw problem('Le bilan reçu est incomplet. Tu peux le recalculer.',502);
+  for(const item of items){
+   if(!validText(item.oralCue))item.oralCue=modelToneCue(item);
+  }
   result.corrections=items.filter(f=>['partial','revise'].includes(f.status)).map(f=>f.note);
  }else if(!result.yo||!result.fr)throw problem('Réponse incomplète du partenaire.',502);
  return result;
 }
 const JS='text/javascript; charset=utf-8';
 const files={
- '/':['index.html',HTML],'/app.js':['app.js',JS],'/lessons.mjs':['lessons.mjs',JS],'/history.mjs':['history.mjs',JS]
+ '/':['index.html',HTML],'/app.js':['app.js',JS],'/lessons.mjs':['lessons.mjs',JS],'/history.mjs':['history.mjs',JS],'/speech.mjs':['speech.mjs',JS]
 };
 const appPosts=new Set(['/voice','/listen','/next','/report']);
 
@@ -135,7 +159,7 @@ async function readBody(req,max) {
 }
 
 export async function handler(req,res){
- const send=(status,type,data,extra={})=>{
+ const startResponse=(status,type,extra={})=>{
   const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra};
   if(type)headers['Content-Type']=type;
   if(status===413)headers.Connection='close';
@@ -148,8 +172,8 @@ export async function handler(req,res){
    'Permissions-Policy':'microphone=(self)'
   });
   res.writeHead(status,headers);
-  res.end(data);
  };
+ const send=(status,type,data,extra)=>{startResponse(status,type,extra);res.end(data)};
  const redirect=(location,cookie)=>send(303,null,null,cookie?{Location:location,'Set-Cookie':cookie}:{Location:location});
  const showLogin=(status=200,message='')=>send(status,HTML,loginPage.replace('<!-- erreur -->',message));
  try{
@@ -242,9 +266,23 @@ export async function handler(req,res){
   if(typeof body.text!=='string'||!body.text.trim()||body.text.length>1400)throw problem('Phrase invalide.');
   await charge({voiceCharacters:body.text.length,elevenLabsCredits:body.text.length});
   if(pilotElevenCli||!process.env.ELEVENLABS_API_KEY)return send(200,'audio/mpeg',await viaElevenCli(false,null,null,body.text));
-  const r=await upstream('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(voiceId),{method:'POST',headers:{...headers,'Content-Type':JSON_TYPE},body:JSON.stringify({text:body.text,model_id:'eleven_v4',language_code:'yo'})},'ElevenLabs');
-  send(200,'audio/mpeg',Buffer.from(await r.arrayBuffer()));
+  const stream=body.stream===true;
+  const endpoint='https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(voiceId);
+  const r=await upstream(stream?endpoint+'/stream':endpoint,{
+   method:'POST',
+   headers:{...headers,'Content-Type':JSON_TYPE},
+   signal:AbortSignal.timeout(25000),
+   body:JSON.stringify({text:body.text,model_id:stream?'eleven_v4_turbo':'eleven_v4',language_code:'yo'})
+  },'ElevenLabs');
+  if(!stream)return send(200,'audio/mpeg',Buffer.from(await r.arrayBuffer()));
+  if(!r.body)throw problem('ElevenLabs n’a renvoyé aucun audio.',502);
+  startResponse(200,'audio/mpeg');
+  await pipeline(Readable.fromWeb(r.body),res);
+
  }catch(e){
+  if(req.url==='/voice'&&(e.status??500)>=500)
+   console.warn('Voice request failed', {status:e.status??500,reason:e.code??e.name,upstreamStatus:e.upstreamStatus});
+  if(res.headersSent||res.destroyed)return;
   send(e.status||500,JSON_TYPE,JSON.stringify({error:e.status?e.message:'Le service est momentanément indisponible.'}));
  }
 }

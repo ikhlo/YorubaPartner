@@ -8,7 +8,7 @@ Ouvrir le lien HTTPS de la classe, saisir son code individuel et autoriser le mi
 
 Le bilan réunit les formulations proposées, les questions à réessayer et le vocabulaire. « Reprendre mes mots » démarre une conversation pour réemployer le vocabulaire relevé. L’historique est propre au compte, au navigateur et à l’adresse de l’application. Sur un autre appareil ou après suppression des données du navigateur, ces bilans ne sont plus disponibles. L’élève choisit s’il souhaite conserver les extraits audio.
 
-ElevenLabs reçoit les réponses audio pour la transcription et les phrases à vocaliser. OpenAI reçoit les échanges textuels pour les relances et le bilan. Les retours pédagogiques portent sur la transcription. La voix féminine Olufunmilola utilise le modèle Eleven v4 avec le code de langue `yo`.
+ElevenLabs reçoit les réponses audio pour la transcription et les phrases à vocaliser. OpenAI reçoit les échanges textuels pour les relances et le bilan. Les retours pédagogiques portent sur la transcription. Folashade utilise la voix féminine Olufunmilola avec le code de langue `yo`. Les répliques sont diffusées avec Eleven v4 Turbo. La réécoute à partir d’un texte utilise Eleven v4. Les repères de prononciation décrivent le modèle oral en s’appuyant sur la transcription pour le contexte.
 
 ## Développement sur Mac
 

@@ -90,13 +90,13 @@ async function dialogue(body,report,authorize){
  const key=gateway?await (await import('@vercel/oidc')).getVercelOidcToken():llm;
  if(!key)throw problem('Le modèle de dialogue est indisponible.',503);
  await authorize({llmCalls:1});
- const model=report?'gpt-6-luna':'gpt-4.1-mini';
+ const model='gpt-6-luna';
  const request={
   model:gateway?'openai/'+model:model,
   response_format:{type:'json_object'},
   max_completion_tokens:report?5000:400,
-  messages,
-  ...(report?{reasoning_effort:'low'}:{})
+  reasoning_effort:report?'low':'none',
+  messages
  };
  const r=await upstream(
   gateway?'https://ai-gateway.vercel.sh/v1/chat/completions':'https://api.openai.com/v1/chat/completions',

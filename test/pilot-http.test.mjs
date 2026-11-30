@@ -47,8 +47,7 @@ test('pilot HTTP protects routes, enforces origin, protects the credit reserve a
     if(!String(url).endsWith('/chat/completions'))return new Response('mock audio');
     const body=JSON.parse(options.body);
     const report=body.messages[0].content.includes('Pour CHAQUE tour');
-    const expected=report?'gpt-6-luna':'gpt-4.1-mini';
-    if(body.model!==expected||body.reasoning_effort!==(report?'low':undefined))
+    if(body.model!=='gpt-6-luna'||body.reasoning_effort!==(report?'low':'none'))
       return new Response(null,{status:400});
     const result=report?{summary:'Résumé de test',feedback:[],vocabulary:[]}:{yo:'Báwo ni?',fr:'Comment vas-tu ?'};
     return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});

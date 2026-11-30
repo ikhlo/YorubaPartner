@@ -59,7 +59,7 @@ const historyDate=new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeStyle:'s
 const historyMonth=new Intl.DateTimeFormat('fr-FR',{month:'long',year:'numeric'});
 const historySearch=text=>String(text??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 async function showHistory({query='',situation='',visible=12,scroll=0,opened}={}){
- view.innerHTML='<button class="back" id="home">← Accueil</button><h1 id="history-title" tabindex="-1">Historique des séances</h1><p>Les séances et les mots restent dans ce navigateur.</p><p id="history-status" role="status">Chargement…</p><div class="history-filters" id="history-filters" hidden><label>Rechercher<input id="history-search" type="search" placeholder="Un mot, une réponse…" autocomplete="off"></label><label>Situation<select id="history-theme"><option value="">Toutes les situations</option></select></label></div><p id="history-count" role="status"></p><section id="history-list" aria-label="Séances enregistrées"></section><div class="actions" id="history-more"></div><div class="actions" id="history-clear"></div>';
+ view.innerHTML='<button class="back" id="home"><span aria-hidden="true">🏠</span> Accueil</button><h1 id="history-title" tabindex="-1">Historique des séances</h1><p>Les séances et les mots restent dans ce navigateur.</p><p id="history-status" role="status">Chargement…</p><div class="history-filters" id="history-filters" hidden><label>Rechercher<input id="history-search" type="search" placeholder="Un mot, une réponse…" autocomplete="off"></label><label>Situation<select id="history-theme"><option value="">Toutes les situations</option></select></label></div><p id="history-count" role="status"></p><section id="history-list" aria-label="Séances enregistrées"></section><div class="actions" id="history-more"></div><div class="actions" id="history-clear"></div>';
  button('home',goHome);
  scrollTo(0,0);
  el('history-title').focus({preventScroll:true});
@@ -297,7 +297,7 @@ function finish(s){
 }
 async function showReport(s,{archived=false,fromHistory}={}){
  const report=session={controller:new AbortController()};
- view.innerHTML='<nav class="report-nav" aria-label="Navigation du bilan"><button id="back-history-top">← Retour à l’historique</button></nav><section class="recap-head"><small id="recap-title"></small><h1 id="recap-heading" tabindex="-1">Bilan de séance</h1><div id="report"></div></section><p id="save-status" role="status"></p><section id="rows" aria-label="Échanges de la séance"></section><section id="words" hidden></section><div class="actions"><button class="primary" id="back-history-bottom">← Retour à l’historique</button><button id="home">Accueil</button></div>';
+ view.innerHTML='<nav class="report-nav" aria-label="Navigation du bilan"><button class="primary" id="back-history-top">← Retour à l’historique</button></nav><section class="recap-head"><small id="recap-title"></small><h1 id="recap-heading" tabindex="-1">Bilan de séance</h1><div id="report"></div></section><p id="save-status" role="status"></p><section id="rows" aria-label="Échanges de la séance"></section><section id="words" hidden></section><div class="actions"><button class="primary" id="back-history-bottom">← Retour à l’historique</button><button id="home"><span aria-hidden="true">🏠</span> Accueil</button></div>';
  el('recap-title').textContent=getLesson(s.theme)?.title??'Conversation';
  scrollTo(0,0);
  el('recap-heading').focus({preventScroll:true});

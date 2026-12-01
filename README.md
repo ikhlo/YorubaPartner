@@ -35,7 +35,7 @@ docker volume create yoruba-data
 docker run -d --name yoruba-partner --restart unless-stopped \
   -p 127.0.0.1:4183:4173 -v yoruba-data:/data \
   -e PILOT_ORIGIN=https://yoruba.example.org \
-  -e PILOT_LLM_CALL_LIMIT=60 -e PILOT_ELEVENLABS_CREDIT_LIMIT=2500 \
+  -e PILOT_LLM_CALL_LIMIT=60 -e PILOT_ELEVENLABS_CREDIT_LIMIT=5500 \
   -e OPENAI_API_KEY -e ELEVENLABS_API_KEY yoruba-partner
 ```
 
@@ -59,7 +59,7 @@ Le point d’entrée `api/index.mjs` utilise le serveur Node.js et un binaire ff
 | --- | --- |
 | `PILOT_DATABASE_URL` ou `DATABASE_URL` | URL PostgreSQL dédiée à l’application, de préférence avec un pool de connexions |
 | `ELEVENLABS_API_KEY` | Secret serveur pour la transcription, la synthèse et, si la réserve est activée, la lecture du solde de l’abonnement |
-| `PILOT_ELEVENLABS_CREDIT_LIMIT` | Budget total de la classe en crédits estimés, fixé à 2 500 pour le pilote |
+| `PILOT_ELEVENLABS_CREDIT_LIMIT` | Budget cumulé de la classe en crédits estimés, fixé à 5 500 pour le pilote |
 | `PILOT_ELEVENLABS_RESERVE` | Solde à préserver sur le compte, fixé à 20 000. Chaque appel audio consulte le solde avant de démarrer |
 | `PILOT_LLM_CALL_LIMIT` | Budget total de la classe en appels de dialogue et de bilan, fixé à 60 |
 | `PILOT_ADMIN_ACCOUNT_ID` | Identifiant de l’invitation personnelle habilitée à ouvrir `/admin`, visible avec `node pilot-admin.mjs list` |

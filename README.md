@@ -35,7 +35,7 @@ docker volume create yoruba-data
 docker run -d --name yoruba-partner --restart unless-stopped \
   -p 127.0.0.1:4183:4173 -v yoruba-data:/data \
   -e PILOT_ORIGIN=https://yoruba.example.org \
-  -e PILOT_LLM_CALL_LIMIT=60 -e PILOT_ELEVENLABS_CREDIT_LIMIT=5500 \
+  -e PILOT_LLM_CALL_LIMIT=60 -e PILOT_ELEVENLABS_CREDIT_LIMIT=10900 \
   -e OPENAI_API_KEY -e ELEVENLABS_API_KEY yoruba-partner
 ```
 
@@ -59,15 +59,15 @@ Le point d’entrée `api/index.mjs` utilise le serveur Node.js et un binaire ff
 | --- | --- |
 | `PILOT_DATABASE_URL` ou `DATABASE_URL` | URL PostgreSQL dédiée à l’application, de préférence avec un pool de connexions |
 | `ELEVENLABS_API_KEY` | Secret serveur pour la transcription, la synthèse et, si la réserve est activée, la lecture du solde de l’abonnement |
-| `PILOT_ELEVENLABS_CREDIT_LIMIT` | Budget cumulé de la classe en crédits estimés, fixé à 5 500 pour le pilote |
-| `PILOT_ELEVENLABS_RESERVE` | Solde à préserver sur le compte, fixé à 20 000. Chaque appel audio consulte le solde avant de démarrer |
+| `PILOT_ELEVENLABS_CREDIT_LIMIT` | Budget cumulé de la classe en crédits estimés, fixé à 10 900 pour le pilote |
+| `PILOT_ELEVENLABS_RESERVE` | Solde à préserver sur le compte, fixé à 16 500. Chaque appel audio consulte le solde avant de démarrer |
 | `PILOT_LLM_CALL_LIMIT` | Budget total de la classe en appels de dialogue et de bilan, fixé à 60 |
 | `PILOT_ADMIN_ACCOUNT_ID` | Identifiant de l’invitation personnelle habilitée à ouvrir `/admin`, visible avec `node pilot-admin.mjs list` |
 | `PILOT_ORIGIN` | Origine HTTPS canonique si différente de celle fournie par Vercel |
 
 GPT-6 Luna génère les relances avec un effort de raisonnement désactivé et les bilans avec un effort faible. Sur Vercel, fournir `OPENAI_API_KEY` comme secret serveur pour la facturation directe. Sans clé, le serveur utilise AI Gateway et l’identité OIDC du projet si cette option est activée sur le compte Vercel. L’hébergement utilise les quotas du projet Vercel. Les plafonds pédagogiques ne se renouvellent pas automatiquement. Les appels échoués après réservation peuvent consommer une partie du budget applicatif. La réserve du compte dépend du solde communiqué par ElevenLabs et des autres applications qui peuvent l’utiliser simultanément.
 
-Chaque code dispose d’un maximum cumulé de 420 crédits audio estimés et de 4 appels OpenAI, avec le dernier appel réservé à un bilan. Le quota inclut la consommation attribuée au code depuis le début du suivi dans le tableau de bord. Une séance dure jusqu’à deux minutes ou trois échanges. La transcription reçoit la réponse avec une courte amorce audio pour conserver le début de la phrase.
+Chaque code dispose d’un maximum cumulé de 1 170 crédits audio estimés et de 4 appels OpenAI, avec le dernier appel réservé à un bilan. Le quota inclut la consommation attribuée au code depuis le début du suivi dans le tableau de bord. Une séance dure jusqu’à deux minutes ou trois échanges. La transcription reçoit la réponse avec une courte amorce audio pour conserver le début de la phrase.
 
 Pour transférer l’ancien pilote, arrêter le serveur de classe SQLite, puis exécuter `node pilot-migrate.mjs` avec `PILOT_DB` et l’URL PostgreSQL. La migration copie les empreintes des codes sans écrire les codes en clair. Elle est relançable et ramène les anciennes invitations à quinze jours depuis leur création. Pour administrer ces invitations après migration, utiliser `node pilot-admin.mjs list`, `create` ou `revoke` avec la même URL PostgreSQL. L’historique IndexedDB reste sur son domaine d’origine.
 

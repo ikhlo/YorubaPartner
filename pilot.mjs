@@ -6,7 +6,7 @@ export const SESSION_SECONDS=60*60*24*15;
 export const INVITE_SECONDS=SESSION_SECONDS;
 export const LEGACY_EXPIRY_DELTA=60*60*24*30-INVITE_SECONDS;
 export const LIMITS={calls:500,audioSeconds:1200,voiceCharacters:40000};
-export const PERSONAL_LIMITS={llmCalls:4,audioCredits:420};
+export const PERSONAL_LIMITS={llmCalls:4,audioCredits:1170};
 export const activityColumns={
  last_login:'BIGINT',last_usage:'BIGINT',messages:'INTEGER NOT NULL DEFAULT 0',
  reports:'INTEGER NOT NULL DEFAULT 0',llm_calls:'BIGINT NOT NULL DEFAULT 0',

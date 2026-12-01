@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
-import {openPilot,openPilotStore} from '../pilot.mjs';
+import {openPilot,openPilotStore,PERSONAL_LIMITS} from '../pilot.mjs';
 
 test('individual invitations persist, revoke sessions and cap shared provider usage', t => {
  const dir=mkdtempSync(join(tmpdir(),'yoruba-pilot-'));
@@ -58,19 +58,20 @@ test("new invitations expire after fifteen days", t => {
 
 test('a code cannot use another code’s share or spend its last dialogue call on a relance', t=>{
  const dir=mkdtempSync(join(tmpdir(),'yoruba-pilot-'));
- const pilot=openPilot(join(dir,'pilot.sqlite'),{llmCalls:60,elevenLabsCredits:2500});
+ const {audioCredits}=PERSONAL_LIMITS;
+ const pilot=openPilot(join(dir,'pilot.sqlite'),{llmCalls:60,elevenLabsCredits:audioCredits*2});
  t.after(()=>{pilot.close();rmSync(dir,{recursive:true,force:true});});
  const one=pilot.createInvite('Élève 1');
  const token=pilot.login(one.code), otherDevice=pilot.login(one.code);
  const other=pilot.login(pilot.createInvite('Élève 2').code);
- pilot.consume(token,{elevenLabsCredits:420});
+ pilot.consume(token,{elevenLabsCredits:audioCredits});
  assert.throws(()=>pilot.consume(otherDevice,{elevenLabsCredits:1}),{status:429,code:'pilot_personal_quota'});
- pilot.consume(other,{elevenLabsCredits:420});
+ pilot.consume(other,{elevenLabsCredits:audioCredits});
  for(let i=0;i<3;i++)pilot.consume(token,{llmCalls:1});
  assert.throws(()=>pilot.consume(token,{llmCalls:1}),{status:429,code:'pilot_personal_quota'});
  pilot.consume(token,{llmCalls:1,report:true});
  assert.throws(()=>pilot.consume(token,{llmCalls:1,report:true}),{status:429,code:'pilot_personal_quota'});
- assert.deepEqual(pilot.overview().budget,{llm:{used:4,limit:60},audio:{used:840,limit:2500}});
+ assert.deepEqual(pilot.overview().budget,{llm:{used:4,limit:60},audio:{used:audioCredits*2,limit:audioCredits*2}});
 });
 
 function legacyDatabase(path) {
@@ -185,22 +186,23 @@ test('PostgreSQL applies the same personal quota across devices and instances',{
  skip:!process.env.PILOT_TEST_DATABASE_URL
 },async t=>{
  const DATABASE_URL=await postgresSchema(t);
- const env={DATABASE_URL,PILOT_LLM_CALL_LIMIT:'60',PILOT_ELEVENLABS_CREDIT_LIMIT:'2500'};
+ const {audioCredits}=PERSONAL_LIMITS;
+ const env={DATABASE_URL,PILOT_LLM_CALL_LIMIT:'60',PILOT_ELEVENLABS_CREDIT_LIMIT:String(audioCredits*2)};
  const [first,second]=await Promise.all([openPilotStore(env),openPilotStore(env)]);
  t.after(()=>Promise.all([first.close(),second.close()]));
  const invite=await first.createInvite('Élève 1');
  const one=await first.login(invite.code), two=await second.login(invite.code);
- await first.consume(one,{elevenLabsCredits:419});
+ await first.consume(one,{elevenLabsCredits:audioCredits-1});
  const reservations=await Promise.allSettled([
   first.consume(one,{elevenLabsCredits:1}),second.consume(two,{elevenLabsCredits:1})
  ]);
  assert.equal(reservations.filter(r=>r.status==='fulfilled').length,1);
  assert.equal(reservations.find(r=>r.status==='rejected').reason.code,'pilot_personal_quota');
  const other=await second.login((await first.createInvite('Élève 2')).code);
- await first.consume(other,{elevenLabsCredits:420});
+ await first.consume(other,{elevenLabsCredits:audioCredits});
  for(let i=0;i<3;i++)await first.consume(one,{llmCalls:1});
  await assert.rejects(second.consume(two,{llmCalls:1}),{code:'pilot_personal_quota'});
  await second.consume(two,{llmCalls:1,report:true});
  const {budget}=await first.overview();
- assert.deepEqual(budget,{llm:{used:4,limit:60},audio:{used:840,limit:2500}});
+ assert.deepEqual(budget,{llm:{used:4,limit:60},audio:{used:audioCredits*2,limit:audioCredits*2}});
 });

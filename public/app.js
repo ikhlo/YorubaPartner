@@ -5,6 +5,7 @@ import { readSpeech } from './speech.mjs';
 
 const view=document.querySelector('main');
 const reviewTheme='vocabulary-review';
+const sessionMs=180000, maxTurns=3, answerWaitMs=45000;
 let session, historyStore, authChannel, isAdmin;
 const el=id=>document.getElementById(id);
 function button(id,fn){el(id).onclick=fn}
@@ -126,16 +127,18 @@ async function showHistory({query='',situation='',visible=12,scroll=0,opened}={}
 }
 async function post(s,path,value,signal=s.controller.signal){
  const blob=value instanceof Blob;
- const r=await fetch('/'+path,{method:'POST',signal,headers:{'Content-Type':blob?value.type:'application/json'},body:blob?value:JSON.stringify(value)});
+ const headers={'Content-Type':blob?value.type:'application/json'};
+ if(path==='listen'&&s.audioLeadIn)headers['X-Audio-Trim-Ms']=String(Math.round(s.audioLeadIn*1000));
+ const r=await fetch('/'+path,{method:'POST',signal,headers,body:blob?value:JSON.stringify(value)});
  if(r.status===401){disconnect();throw Error('Ta session a expiré.')}
  if(!r.ok){
   const data=await r.json().catch(()=>({}));
-  throw Error(data.error||'Le service a interrompu la requête. Tu peux réessayer.');
+  throw Object.assign(Error(data.error||'Le service a interrompu la requête. Tu peux réessayer.'),{code:data.code});
  }
  return r;
 }
-async function request(s,path,value){
- const r=await post(s,path,value);
+async function request(s,path,value,signal){
+ const r=await post(s,path,value,signal);
  return path==='voice'?r.blob():r.json();
 }
 function status(text){el('status').textContent=text}
@@ -143,11 +146,28 @@ function action(label,fn){const b=el('action');b.hidden=false;b.textContent=labe
 function busy(text){status(text);el('action').hidden=true;el('skip').hidden=true}
 function start(theme,question,words){
  const lesson=getLesson(theme);
- const s=session={id:crypto.randomUUID(),date:Date.now(),theme,words,keepAudio:false,turns:[],recordings:new Map(),questions:new Map(),q:question??(words?.length?null:lesson.opening),controller:new AbortController(),audio:new Audio(),phase:'setup'};
- view.innerHTML='<button class="back" id="end">Terminer la séance</button><section class="panel"><small id="lesson-title"></small><h2 id="yo" lang="yo"></h2><p class="translation" id="fr"></p><p id="status" role="status"></p><div class="actions"><button class="primary" id="action" hidden></button><button id="skip" hidden>Passer</button></div></section><p><label><input type="checkbox" id="keep-audio"> Conserver l’audio de cette séance dans ce navigateur</label><br><small>Tu pourras réécouter ta voix dans le bilan immédiat. Le texte et le bilan restent dans ton historique.</small></p><p id="last"></p>';
+ const s=session={id:crypto.randomUUID(),date:Date.now(),theme,words,keepAudio:false,turns:[],recordings:new Map(),questions:new Map(),q:question??(words?.length?null:lesson.opening),controller:new AbortController(),audio:new Audio(),phase:'setup',idle:false};
+ view.innerHTML='<div class="session-bar"><button id="end">Terminer la séance</button><span id="session-time">3 min · jusqu’à 3 échanges</span></div><section class="panel"><small id="lesson-title"></small><h2 id="yo" lang="yo"></h2><p class="translation" id="fr"></p><p id="status" role="status"></p><div class="actions"><button class="primary" id="action" hidden></button><button id="skip" hidden>Passer</button></div></section><p><label><input type="checkbox" id="keep-audio"> Conserver l’audio de cette séance dans ce navigateur</label><br><small>Tu pourras réécouter ta voix dans le bilan immédiat. Le texte et le bilan restent dans ton historique.</small></p><p id="last"></p>';
  el('lesson-title').textContent=lesson.title;
  el('keep-audio').onchange=e=>{s.keepAudio=e.currentTarget.checked};
  button('end',()=>finish(s));button('skip',()=>submit(s,null));setup(s);
+}
+function startClock(s){
+ const deadline=Date.now()+sessionMs;
+ const update=()=>{
+  const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+  el('session-time').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+' restantes';
+  if(left)return;
+  clearInterval(s.clock);
+  s.endNote='Les trois minutes sont écoulées.';
+  if(s.phase==='record'||s.phase==='upload')busy('Temps écoulé. Transcription de ta dernière réponse…');
+  if(s.phase==='record'){
+   clearInterval(s.meter);
+   if(s.rec.state==='recording')s.rec.stop();
+  }else if(s.phase!=='upload')finish(s);
+ };
+ s.clock=setInterval(update,1000);
+ update();
 }
 async function setup(s){
  busy('Activation du micro…');
@@ -157,6 +177,7 @@ async function setup(s){
  s.stream=stream;s.ctx=new AudioContext();await s.ctx.resume();
  if(session!==s)return;
  s.analyser=s.ctx.createAnalyser();s.analyser.fftSize=1024;s.ctx.createMediaStreamSource(stream).connect(s.analyser);
+ startClock(s);
  if(s.q)await speak(s);else await next(s);
  }catch(e){if(session===s){release(s);status('Micro indisponible. Vérifie son autorisation dans ton navigateur.');action('Réessayer',()=>setup(s))}}
 }
@@ -165,7 +186,7 @@ function stopListening(s){
  if(s.rec?.state==='recording'){s.rec.onstop=null;s.rec.stop()}
 }
 function release(s){
- stopListening(s);s.audio.onended=s.audio.onplaying=s.audio.onerror=null;s.audio.pause();s.audio.removeAttribute('src');s.audio.load();if(s.url)URL.revokeObjectURL(s.url);s.stream?.getTracks().forEach(t=>t.stop());s.ctx?.close().catch(()=>{});
+ clearInterval(s.clock);stopListening(s);s.audio.onended=s.audio.onplaying=s.audio.onerror=null;s.audio.pause();s.audio.removeAttribute('src');s.audio.load();if(s.url)URL.revokeObjectURL(s.url);s.stream?.getTracks().forEach(t=>t.stop());s.ctx?.close().catch(()=>{});
 }
 async function speak(s){
  if(session!==s)return;
@@ -240,13 +261,20 @@ async function speak(s){
   prepare(URL.createObjectURL(blob));
   await play();
  }catch(error){
+  if(active()&&isPilotLimit(error))return finish(s,error.message);
   fail(error.name==='TimeoutError'?'La voix de Folashade met trop de temps à répondre.':error.message);
  }
 }
-function retry(s,e,fn){if(session===s){status(e.message);action('Réessayer',fn)}}
+function isPilotLimit(error){return ['pilot_personal_quota','pilot_shared_budget','pilot_audio_reserve'].includes(error.code)}
+function retry(s,e,fn){
+ if(session!==s)return;
+ if(s.endNote||isPilotLimit(e))return finish(s,s.endNote||e.message);
+ s.phase='retry';
+ status(e.message);action('Réessayer',fn);
+}
 function listen(s){
  if(session!==s)return;
- s.phase='listen';status('À toi de parler…');const skip=el('skip');skip.hidden=false;skip.textContent='Passer';skip.onclick=()=>submit(s,null);
+ s.phase='listen';status('À toi de parler. Tu as jusqu’à 45 secondes pour commencer.');const skip=el('skip');skip.hidden=false;skip.textContent='Passer';skip.onclick=()=>submit(s,null);
  const type=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
  if(!type){status('Ce navigateur ne prend pas en charge l’enregistrement. Essaie Safari ou Chrome.');return}
  const rec=s.rec=new MediaRecorder(s.stream,{mimeType:type});const chunks=[];let lastLoud=0,began=0;
@@ -256,43 +284,57 @@ function listen(s){
  const recorderStarted=performance.now();
  function begin(){
  if(s.phase!=='listen')return;
- s.phase='record';began=lastLoud=performance.now();s.audioLeadIn=Math.max(0,(began-recorderStarted)/1000-0.35);clearTimeout(s.translate);clearTimeout(s.skip);el('skip').hidden=true;
+ s.phase='record';began=performance.now();s.audioLeadIn=Math.max(0,(began-recorderStarted)/1000-0.35);clearTimeout(s.translate);clearTimeout(s.skip);el('skip').hidden=true;
  status('Je t’écoute…');action('Envoyer ma réponse',stop);
  }
  function stop(){clearInterval(s.meter);if(rec.state==='recording')rec.stop()}
  action('Prendre la parole',begin);
- s.translate=setTimeout(()=>el('fr').textContent=s.q.fr,6000);
- s.skip=setTimeout(()=>submit(s,null),16000);
+ s.translate=setTimeout(()=>el('fr').textContent=s.q.fr,8000);
+ s.skip=setTimeout(()=>{
+  if(s.idle)return finish(s,'Séance terminée après deux questions sans réponse.');
+  s.idle=true;
+  submit(s,null);
+ },answerWaitMs);
  const samples=new Float32Array(s.analyser.fftSize);
  s.meter=setInterval(()=>{
  s.analyser.getFloatTimeDomainData(samples);let power=0;for(const sample of samples)power+=sample*sample;
  const now=performance.now();
  if(Math.sqrt(power/samples.length)>0.023){begin();lastLoud=now}
- if(s.phase==='record'&&(now-lastLoud>1650||now-began>60000))stop();
+ if(s.phase==='record'&&((lastLoud?now-lastLoud>2500:now-began>5000)||now-began>25000))stop();
  },65);
 }
 async function transcribe(s,blob){
  if(session!==s)return;
- s.phase='upload';busy('Transcription de ta réponse…');
- try{const {text}=await request(s,'listen',blob);if(session!==s)return;
- if(!text?.trim()){status('Je n’ai pas entendu ta réponse.');action('Reprendre',()=>listen(s));return}
+ s.phase='upload';busy(s.endNote?'Temps écoulé. Transcription de ta dernière réponse…':'Transcription de ta réponse…');
+ try{
+ const signal=AbortSignal.any([s.controller.signal,AbortSignal.timeout(55000)]);
+ const {text}=await request(s,'listen',blob,signal);if(session!==s)return;
+ if(!text?.trim()){
+  if(s.endNote)return finish(s);
+  s.phase='retry';
+  status('Je n’ai pas entendu ta réponse.');action('Reprendre',()=>listen(s));return;
+ }
  s.recordings.set(s.turns.length,{blob,offset:s.audioLeadIn});
  submit(s,text.trim());
  }catch(e){retry(s,e,()=>transcribe(s,blob))}
 }
 function submit(s,answer){
  stopListening(s);s.turns.push({question:s.q.yo,translation:s.q.fr,answer,skipped:answer===null});
+ if(answer)s.idle=false;
  el('last').textContent=answer?'Ta dernière réponse · '+answer:'Question passée · '+s.q.fr;
- if(s.turns.length>=12)return finish(s);
+ if(s.endNote||s.turns.length>=maxTurns)return finish(s);
  next(s);
 }
 async function next(s){
+ s.phase='next';
  busy('Folashade réfléchit…');
  try{const q=await request(s,'next',{theme:s.theme,turns:s.turns,words:s.words});if(session!==s)return;s.q=q;await speak(s)}
  catch(e){retry(s,e,()=>next(s))}
 }
 function line(parent,text,tag='p'){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n}
-function finish(s){
+function finish(s,note=s.endNote){
+ if(session!==s)return;
+ s.endNote=note;
  session=null;s.controller.abort();release(s);
  showReport(s);
 }
@@ -300,6 +342,7 @@ async function showReport(s,{archived=false,fromHistory}={}){
  const report=session={controller:new AbortController()};
  view.innerHTML='<nav class="report-nav" aria-label="Navigation du bilan"><button class="primary" id="back-history-top">← Retour à l’historique</button></nav><section class="recap-head"><small id="recap-title"></small><h1 id="recap-heading" tabindex="-1">Bilan de séance</h1><div id="report"></div></section><p id="save-status" role="status"></p><section id="rows" aria-label="Échanges de la séance"></section><section id="words" hidden></section><div class="actions"><button class="primary" id="back-history-bottom">← Retour à l’historique</button><button id="home"><span aria-hidden="true">🏠</span> Accueil</button></div>';
  el('recap-title').textContent=getLesson(s.theme)?.title??'Conversation';
+ if(s.endNote)el('report').before(Object.assign(document.createElement('p'),{textContent:s.endNote}));
  scrollTo(0,0);
  el('recap-heading').focus({preventScroll:true});
  const saveStatus=el('save-status');
@@ -444,7 +487,8 @@ async function showReport(s,{archived=false,fromHistory}={}){
    if(session===report)showResult(r);
   }catch(e){if(session===report){
    for(const {badge} of cards.values())badge.textContent='Avis indisponible';
-   el('report').textContent=e.message+' ';control(el('report'),'Recalculer le bilan',load);
+   el('report').textContent=e.message+' ';
+   if(!isPilotLimit(e))control(el('report'),'Recalculer le bilan',load);
   }}
  }
  await load();

@@ -111,7 +111,7 @@ async function dialogue(body,report,authorize){
  const gateway=!llm;
  const key=gateway?await (await import('@vercel/oidc')).getVercelOidcToken():llm;
  if(!key)throw problem('Le modèle de dialogue est indisponible.',503);
- await authorize({llmCalls:1});
+ await authorize({llmCalls:1,report});
  const model='gpt-6-luna';
  const request={
   model:gateway?'openai/'+model:model,
@@ -249,7 +249,8 @@ export async function handler(req,res){
      {headers:{'xi-api-key':process.env.ELEVENLABS_API_KEY}},'ElevenLabs');
     const {character_limit:limit,character_count:spent}=await subscription.json();
     if(!Number.isSafeInteger(limit)||!Number.isSafeInteger(spent)||limit-spent-usage.elevenLabsCredits<reserve)
-     throw problem('La pratique vocale est en pause pour préserver les crédits du compte. Tes bilans restent accessibles.',429);
+     throw Object.assign(problem('La pratique vocale est en pause pour préserver les crédits du compte. Tes bilans restent accessibles.',429),
+                         {code:'pilot_audio_reserve'});
    }
    await pilot.consume(token,usage);
   };
@@ -273,7 +274,8 @@ export async function handler(req,res){
    if(!['audio/webm','audio/mp4','audio/ogg'].includes(type)||!raw.length)throw problem('Format audio invalide.');
    let file=raw,fileType=type;
    if(pilot){
-    const {wav,seconds}=await normalizePilotAudio(raw,type);
+    const trimMs=Number(req.headers['x-audio-trim-ms']??0);
+    const {wav,seconds}=await normalizePilotAudio(raw,type,trimMs);
     await charge({audioSeconds:seconds,elevenLabsCredits:Math.ceil(seconds*7)});
     file=wav;
     fileType='audio/wav';
@@ -314,7 +316,8 @@ export async function handler(req,res){
   if(req.url==='/voice'&&(e.status??500)>=500)
    console.warn('Voice request failed', {status:e.status??500,reason:e.code??e.name,upstreamStatus:e.upstreamStatus});
   if(res.headersSent||res.destroyed)return;
-  send(e.status||500,JSON_TYPE,JSON.stringify({error:e.status?e.message:'Le service est momentanément indisponible.'}));
+  send(e.status||500,JSON_TYPE,JSON.stringify({error:e.status?e.message:'Le service est momentanément indisponible.',
+                                              code:e.status===429?e.code:undefined}));
  }
 }
 

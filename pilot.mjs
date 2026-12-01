@@ -6,6 +6,7 @@ export const SESSION_SECONDS=60*60*24*15;
 export const INVITE_SECONDS=SESSION_SECONDS;
 export const LEGACY_EXPIRY_DELTA=60*60*24*30-INVITE_SECONDS;
 export const LIMITS={calls:500,audioSeconds:1200,voiceCharacters:40000};
+export const PERSONAL_LIMITS={llmCalls:4,audioCredits:420};
 export const activityColumns={
  last_login:'BIGINT',last_usage:'BIGINT',messages:'INTEGER NOT NULL DEFAULT 0',
  reports:'INTEGER NOT NULL DEFAULT 0',llm_calls:'BIGINT NOT NULL DEFAULT 0',
@@ -16,12 +17,14 @@ export const digest=value=>createHash('sha256').update(value).digest('hex');
 export const validSecret=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{32}$/.test(value);
 export const now=()=>Math.floor(Date.now()/1000);
 export const error=(message,status)=>Object.assign(new Error(message),{status});
+export const quotaError=(code,message)=>Object.assign(error(message,429),{code});
 
 export function pilotOverview(rows,adminId,llmCalls,elevenLabsCredits) {
  const [budget]=rows;
  const time=now();
  return {
   trackingSince:Number(budget.tracking_since),
+  perInvitation:PERSONAL_LIMITS,
   budget:{
    llm:{used:Number(budget.total_llm),limit:llmCalls},
    audio:{used:Number(budget.total_audio),limit:elevenLabsCredits}
@@ -140,11 +143,12 @@ export function openPilot(path,{llmCalls=0,elevenLabsCredits=0}={}) {
    WHERE id=(SELECT account FROM sessions WHERE token_hash=? AND expires>?)
      AND revoked=0 AND expires>? AND calls<?
      AND audio_seconds+?<=? AND voice_characters+?<=?
+     AND (?=0 OR llm_calls+?<=?) AND (?=0 OR elevenlabs_credits+?<=?)
  `);
  const chargeProviders=db.prepare(`
   UPDATE provider_usage
    SET llm_calls=llm_calls+?,elevenlabs_credits=elevenlabs_credits+?
-   WHERE id=1 AND llm_calls+?<=? AND elevenlabs_credits+?<=?
+   WHERE id=1 AND (?=0 OR llm_calls+?<=?) AND (?=0 OR elevenlabs_credits+?<=?)
  `);
  return {
   close:()=>db.close(),
@@ -198,17 +202,20 @@ export function openPilot(path,{llmCalls=0,elevenLabsCredits=0}={}) {
   consume(token,usage) {
    if(!validSecret(token))throw error('Connecte-toi pour continuer.',401);
    const [audioSeconds,voiceCharacters,callCount,creditCount]=pilotUsage(usage);
+   const llmLimit=PERSONAL_LIMITS.llmCalls-(usage?.report===true?0:1);
    const time=now();
    db.exec('BEGIN IMMEDIATE');
    try {
     if(!charge.run(audioSeconds,voiceCharacters,time,callCount,creditCount,digest(token),time,time,LIMITS.calls,
-                   audioSeconds,LIMITS.audioSeconds,voiceCharacters,LIMITS.voiceCharacters).changes) {
+                   audioSeconds,LIMITS.audioSeconds,voiceCharacters,LIMITS.voiceCharacters,
+                   callCount,callCount,llmLimit,creditCount,creditCount,PERSONAL_LIMITS.audioCredits).changes) {
      if(!account(token))throw error('Connecte-toi pour continuer.',401);
-     throw error('Ton quota du pilote est atteint.',429);
+     throw quotaError('pilot_personal_quota',callCount?(usage?.report?'Ton quota OpenAI est atteint.':'Ton quota de dialogue est atteint.'):
+                      'Ton quota audio est atteint.');
     }
-    if((callCount||creditCount)&&!chargeProviders.run(callCount,creditCount,callCount,llmCalls,
-                                                    creditCount,elevenLabsCredits).changes)
-     throw error('Le budget du pilote est atteint.',429);
+    if((callCount||creditCount)&&!chargeProviders.run(callCount,creditCount,callCount,callCount,llmCalls,
+                                                    creditCount,creditCount,elevenLabsCredits).changes)
+     throw quotaError('pilot_shared_budget',callCount?'Le budget OpenAI du pilote est atteint.':'Le budget audio du pilote est atteint.');
     db.exec('COMMIT');
    } catch (cause) {
     db.exec('ROLLBACK');

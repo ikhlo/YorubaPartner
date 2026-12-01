@@ -1,5 +1,5 @@
 import pg from 'pg';
-import {activityColumns,digest,error,LIMITS,newInvite,now,pilotOverview,pilotUsage,secret,SESSION_SECONDS,validSecret} from './pilot.mjs';
+import {activityColumns,digest,error,LIMITS,newInvite,now,PERSONAL_LIMITS,pilotOverview,pilotUsage,quotaError,secret,SESSION_SECONDS,validSecret} from './pilot.mjs';
 
 export async function pilotTransaction(pool,work) {
  const client=await pool.connect();
@@ -128,6 +128,7 @@ export async function openPilotPostgres(url,{llmCalls=0,elevenLabsCredits=0}={})
   async consume(token,usage) {
    if(!validSecret(token))throw error('Connecte-toi pour continuer.',401);
    const [audioSeconds,voiceCharacters,callCount,creditCount]=pilotUsage(usage);
+   const llmLimit=PERSONAL_LIMITS.llmCalls-(usage?.report===true?0:1);
    await pilotTransaction(pool,async client=>{
     const charge=await client.query(`
      UPDATE pilot_invitations
@@ -136,18 +137,22 @@ export async function openPilotPostgres(url,{llmCalls=0,elevenLabsCredits=0}={})
       WHERE id=(SELECT account FROM pilot_sessions WHERE token_hash=$3 AND expires>$4)
         AND revoked=0 AND expires>$4 AND calls<$5
         AND audio_seconds+$1::bigint<=$6 AND voice_characters+$2::bigint<=$7
-    `,[audioSeconds,voiceCharacters,digest(token),now(),LIMITS.calls,LIMITS.audioSeconds,LIMITS.voiceCharacters,callCount,creditCount]);
+        AND ($8=0 OR llm_calls+$8<=$10) AND ($9=0 OR elevenlabs_credits+$9<=$11)
+    `,[audioSeconds,voiceCharacters,digest(token),now(),LIMITS.calls,LIMITS.audioSeconds,LIMITS.voiceCharacters,
+       callCount,creditCount,llmLimit,PERSONAL_LIMITS.audioCredits]);
     if(!charge.rowCount) {
      if(!await account(token,client))throw error('Connecte-toi pour continuer.',401);
-     throw error('Ton quota du pilote est atteint.',429);
+     throw quotaError('pilot_personal_quota',callCount?(usage?.report?'Ton quota OpenAI est atteint.':'Ton quota de dialogue est atteint.'):
+                      'Ton quota audio est atteint.');
     }
     if(callCount||creditCount) {
      const reserved=await client.query(`
       UPDATE pilot_provider_usage
        SET llm_calls=llm_calls+$1,elevenlabs_credits=elevenlabs_credits+$2
-       WHERE id=1 AND llm_calls+$1<=$3 AND elevenlabs_credits+$2<=$4
+       WHERE id=1 AND ($1=0 OR llm_calls+$1<=$3) AND ($2=0 OR elevenlabs_credits+$2<=$4)
      `,[callCount,creditCount,llmCalls,elevenLabsCredits]);
-     if(!reserved.rowCount)throw error('Le budget du pilote est atteint.',429);
+     if(!reserved.rowCount)
+      throw quotaError('pilot_shared_budget',callCount?'Le budget OpenAI du pilote est atteint.':'Le budget audio du pilote est atteint.');
     }
    });
   }

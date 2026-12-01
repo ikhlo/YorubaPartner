@@ -3,7 +3,7 @@ const dashboard=el('dashboard');
 const number=new Intl.NumberFormat('fr-FR');
 const date=new Intl.DateTimeFormat('fr-FR',{dateStyle:'medium',timeStyle:'short'});
 const statuses={active:'En cours',expired:'Expirée',revoked:'Révoquée'};
-let invitations=[], pending;
+let invitations=[], pending, perInvitation;
 
 const count=(value,singular,plural=singular+'s')=>number.format(value)+' '+(value===1?singular:plural);
 const formatDate=value=>date.format(value*1000);
@@ -56,8 +56,8 @@ function inviteRow(invite){
  const minutes=Math.floor(invite.audioSeconds/60);
  const seconds=invite.audioSeconds%60;
  const duration=minutes?minutes+' min '+seconds+' s':seconds+' s';
- metric('ElevenLabs',count(invite.audioCredits,'crédit'),duration+' d’audio cumulé');
- metric('OpenAI',count(invite.llmCalls,'appel'));
+ metric('ElevenLabs',number.format(invite.audioCredits)+' / '+count(perInvitation.audioCredits,'crédit'),duration+' d’audio cumulé');
+ metric('OpenAI',number.format(invite.llmCalls)+' / '+count(perInvitation.llmCalls,'appel'));
  return row;
 }
 
@@ -88,6 +88,7 @@ async function refresh(){
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(request.signal.aborted)return;
+  perInvitation=data.perInvitation;
   invitations=data.invitations.sort((a,b)=>
    Number(b.owner)-Number(a.owner)||
    Math.max(b.lastUsage,b.lastLogin)-Math.max(a.lastUsage,a.lastLogin)||

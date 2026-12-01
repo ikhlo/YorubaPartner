@@ -12,11 +12,13 @@ const FORMATS={'audio/webm':'matroska','audio/mp4':'mov','audio/ogg':'ogg'};
 const error=(message,status)=>Object.assign(new Error(message),{status});
 let active=0;
 
-export async function normalizePilotAudio(raw,type) {
+export async function normalizePilotAudio(raw,type,trimMs=0) {
+ if(!Number.isInteger(trimMs)||trimMs<0||trimMs>45000)
+  throw error('Début de l’enregistrement invalide.',400);
  if(active>=4)throw error('Plusieurs réponses sont en cours de traitement. Réessaie dans un instant.',503);
  active++;
  try{
-  const pcm=await new Promise((resolve,reject)=>{
+  const decoded=await new Promise((resolve,reject)=>{
    const ffmpeg=execFile(ffmpegPath,[
     '-hide_banner','-loglevel','error','-max_alloc','16777216',
     '-protocol_whitelist','pipe','-threads','1','-f',FORMATS[type],'-i','pipe:0',
@@ -30,8 +32,9 @@ export async function normalizePilotAudio(raw,type) {
    ffmpeg.stdin.on('error',()=>{});
    ffmpeg.stdin.end(raw);
   });
+  if(decoded.length>MAX_SECONDS*BYTES_PER_SECOND)throw error('Enregistrement trop long (90 secondes maximum).',413);
+  const pcm=decoded.subarray(trimMs*BYTES_PER_SECOND/1000);
   const seconds=Math.ceil(pcm.length/BYTES_PER_SECOND);
-  if(seconds>MAX_SECONDS)throw error('Enregistrement trop long (90 secondes maximum).',413);
   if(!seconds)throw error('Enregistrement vide.',400);
 
   // Le fournisseur reçoit exactement les échantillons mesurés.

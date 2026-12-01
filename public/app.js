@@ -5,7 +5,7 @@ import { readSpeech } from './speech.mjs';
 
 const view=document.querySelector('main');
 const reviewTheme='vocabulary-review';
-const sessionMs=180000, maxTurns=3, answerWaitMs=45000;
+const sessionMinutes=2, maxTurns=3, answerWaitMs=45000;
 let session, historyStore, authChannel, isAdmin;
 const el=id=>document.getElementById(id);
 function button(id,fn){el(id).onclick=fn}
@@ -147,19 +147,19 @@ function busy(text){status(text);el('action').hidden=true;el('skip').hidden=true
 function start(theme,question,words){
  const lesson=getLesson(theme);
  const s=session={id:crypto.randomUUID(),date:Date.now(),theme,words,keepAudio:false,turns:[],recordings:new Map(),questions:new Map(),q:question??(words?.length?null:lesson.opening),controller:new AbortController(),audio:new Audio(),phase:'setup',idle:false};
- view.innerHTML='<div class="session-bar"><button id="end">Terminer la séance</button><span id="session-time">3 min · jusqu’à 3 échanges</span></div><section class="panel"><small id="lesson-title"></small><h2 id="yo" lang="yo"></h2><p class="translation" id="fr"></p><p id="status" role="status"></p><div class="actions"><button class="primary" id="action" hidden></button><button id="skip" hidden>Passer</button></div></section><p><label><input type="checkbox" id="keep-audio"> Conserver l’audio de cette séance dans ce navigateur</label><br><small>Tu pourras réécouter ta voix dans le bilan immédiat. Le texte et le bilan restent dans ton historique.</small></p><p id="last"></p>';
+ view.innerHTML=`<div class="session-bar"><button id="end">Terminer la séance</button><span id="session-time">${sessionMinutes} min · jusqu’à ${maxTurns} échanges</span></div><section class="panel"><small id="lesson-title"></small><h2 id="yo" lang="yo"></h2><p class="translation" id="fr"></p><p id="status" role="status"></p><div class="actions"><button class="primary" id="action" hidden></button><button id="skip" hidden>Passer</button></div></section><p><label><input type="checkbox" id="keep-audio"> Conserver l’audio de cette séance dans ce navigateur</label><br><small>Tu pourras réécouter ta voix dans le bilan immédiat. Le texte et le bilan restent dans ton historique.</small></p><p id="last"></p>`;
  el('lesson-title').textContent=lesson.title;
  el('keep-audio').onchange=e=>{s.keepAudio=e.currentTarget.checked};
  button('end',()=>finish(s));button('skip',()=>submit(s,null));setup(s);
 }
 function startClock(s){
- const deadline=Date.now()+sessionMs;
+ const deadline=Date.now()+sessionMinutes*60000;
  const update=()=>{
   const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));
   el('session-time').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+' restantes';
   if(left)return;
   clearInterval(s.clock);
-  s.endNote='Les trois minutes sont écoulées.';
+  s.endNote='Le temps de séance est écoulé.';
   if(s.phase==='record'||s.phase==='upload')busy('Temps écoulé. Transcription de ta dernière réponse…');
   if(s.phase==='record'){
    clearInterval(s.meter);
